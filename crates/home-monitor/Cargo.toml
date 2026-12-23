@@ -11,6 +11,7 @@ ble-collector.workspace = true
 config.workspace = true
 dashboard.workspace = true
 health-collector.workspace = true
+storage.workspace = true
 store.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "rt-multi-thread", "sync"] }
 tracing.workspace = true

@@ -2,7 +2,6 @@ mod command;
 mod parts;
 
 use std::env;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::process;
 use std::sync::Arc;
 
@@ -10,9 +9,9 @@ use alerter::AlertView;
 use anyhow::{Context, anyhow};
 use command::Command;
 use config::Config;
-use dashboard::PartAddresses;
 use health_collector::ImportView;
 use parts::Parts;
+use storage::ParquetStore;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
@@ -49,20 +48,6 @@ async fn login(config: &Config) -> anyhow::Result<()> {
     health_collector::login(health).await
 }
 
-struct Loopback {
-    listener: TcpListener,
-    address: SocketAddr,
-}
-
-async fn loopback(part: &str) -> anyhow::Result<Loopback> {
-    let context = || format!("{part}: cannot listen on a loopback port");
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .with_context(context)?;
-    let address = listener.local_addr().with_context(context)?;
-    Ok(Loopback { listener, address })
-}
-
 async fn run(config: Config) -> anyhow::Result<()> {
     for warning in config.warnings() {
         warn!("{warning}");
@@ -71,10 +56,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     let dashboard = TcpListener::bind(http_listen)
         .await
         .with_context(|| format!("dashboard: cannot listen on {http_listen}"))?;
-    let store = loopback("store").await?;
-    let addresses = PartAddresses {
-        store: store.address,
-    };
+    let store = Arc::new(ParquetStore::open(&config.store.data_dir).context("store")?);
     let (report, alerts) = watch::channel(None);
     let (jobs, watched) = watch::channel(Default::default());
     let imports = config
@@ -83,7 +65,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
         .map(|section| Arc::new(ImportView::new(section, watched)));
 
     let mut parts = Parts::default();
-    parts.add("store", store::run(config.clone(), store.listener));
+    parts.add("store", store::run(config.mqtt.clone(), Arc::clone(&store)));
     parts.add(
         "alerter",
         alerter::run(config.clone(), imports.clone(), report),
@@ -105,7 +87,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     }
     parts.add(
         "dashboard",
-        dashboard::run(config, dashboard, addresses, AlertView(alerts), imports),
+        dashboard::run(config, dashboard, store, AlertView(alerts), imports),
     );
     Err(parts.first_failure().await)
 }

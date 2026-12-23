@@ -800,8 +800,6 @@ dependencies = [
  "config",
  "domain",
  "paris-clock",
- "reqwest",
- "thiserror",
  "tokio",
  "tracing",
  "use-cases",
@@ -1813,6 +1811,7 @@ dependencies = [
  "config",
  "dashboard",
  "health-collector",
+ "storage",
  "store",
  "tempfile",
  "tokio",
@@ -3264,13 +3263,10 @@ name = "store"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "config",
  "domain",
  "mqtt",
- "storage",
  "tokio",
- "tower",
  "use-cases",
 ]
 

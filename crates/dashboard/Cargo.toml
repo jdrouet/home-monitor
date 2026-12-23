@@ -12,14 +12,12 @@ chrono.workspace = true
 config.workspace = true
 domain.workspace = true
 paris-clock.workspace = true
-reqwest.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt"] }
 tracing.workspace = true
 use-cases.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["sync", "test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "test-util"] }
 
 [lints]
 workspace = true
