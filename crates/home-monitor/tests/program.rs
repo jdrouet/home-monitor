@@ -197,7 +197,13 @@ fn listening_ports(pid: u32) -> Vec<u16> {
         .collect();
     let mut ports = Vec::new();
     for table in ["tcp", "tcp6"] {
-        let rows = fs::read_to_string(format!("/proc/{pid}/net/{table}")).expect("socket table");
+        let rows = match fs::read_to_string(format!("/proc/{pid}/net/{table}")) {
+            // A host without IPv6 has no `tcp6` table.
+            Err(error) if table == "tcp6" && error.kind() == io::ErrorKind::NotFound => {
+                String::new()
+            }
+            rows => rows.expect("socket table"),
+        };
         for row in rows.lines().skip(1) {
             let fields: Vec<&str> = row.split_whitespace().collect();
             // State 0A is LISTEN.
@@ -244,7 +250,7 @@ fn only_the_dashboard_port_is_open() {
         "DBUS_SYSTEM_BUS_ADDRESS",
         format!("unix:path={}", socket.display()),
     );
-    let (running, log) = start(folder.path(), &mut command);
+    let (mut running, log) = start(folder.path(), &mut command);
     let pid = running.0.id();
     let output = || fs::read_to_string(&log).expect("log reads");
     // Ends well before the first Garmin pull, 60 s after the start.
@@ -254,9 +260,16 @@ fn only_the_dashboard_port_is_open() {
         sleep(Duration::from_millis(50));
     };
 
+    let mut listening = || {
+        if let Some(status) = running.0.try_wait().expect("child can be waited for") {
+            panic!("exited with {status}:\n{}", output());
+        }
+        listening_ports(pid)
+    };
+
     // The dashboard listens first.
     let port = loop {
-        if let Some(&port) = listening_ports(pid).first() {
+        if let Some(&port) = listening().first() {
             break port;
         }
         wait();
@@ -281,7 +294,7 @@ fn only_the_dashboard_port_is_open() {
         let status = get(port, path).expect("the page answers");
         assert_eq!(status, 200, "{path}:\n{}", output());
     }
-    assert_eq!(listening_ports(pid), [port], "{}", output());
+    assert_eq!(listening(), [port], "{}", output());
 }
 
 #[test]

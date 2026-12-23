@@ -57,8 +57,8 @@ service. Existing `config.toml` files must keep working unedited.
 - One process with MQTT replaced by in-memory channels: too large, and it would
   rewrite ADR-0005.
 - A bare binary under OpenRC or systemd: Compose stays.
-- README steps to edit the internal ports by hand: the file would probably need
-  editing.
+- README steps to edit the internal ports by hand: the file would need a second
+  edit once the internal ports went away.
 - Loopback HTTP for the reads: extra ports and encoding.
 - A Unix socket for the reads: it still encodes data that stays in one process.
 - A supervisor that keeps a failed part down while the others run.

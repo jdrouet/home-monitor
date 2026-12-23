@@ -212,8 +212,8 @@ mod tests {
     use axum::http::StatusCode;
     use config::Config;
     use domain::{
-        AlertState, Deviation, ImportStatus, Measurement, SeriesQuery, SourceId, TemperatureAlert,
-        Thermometer, Timestamp,
+        AlertState, Deviation, ImportStatus, MacAddress, Measurement, Metric, SeriesQuery,
+        SourceId, SourceKind, TemperatureAlert, Thermometer, Timestamp,
     };
     use tokio::sync::Notify;
     use tokio::time::{Instant, advance, sleep, timeout};
@@ -226,7 +226,7 @@ mod tests {
     #[derive(Default)]
     enum FakeLatest {
         #[default]
-        Empty,
+        Rows,
         Panics,
         /// Until the sender is dropped.
         /// The `Notify` signals that the read is running.
@@ -236,7 +236,7 @@ mod tests {
     #[derive(Default)]
     enum FakeSeries {
         #[default]
-        Empty,
+        Rows,
         Fails,
         Panics,
         Pending,
@@ -249,6 +249,8 @@ mod tests {
     struct FakeStore {
         latest: FakeLatest,
         series: FakeSeries,
+        /// What a successful read draws from.
+        rows: Vec<Measurement>,
     }
 
     impl MeasurementStore for FakeStore {
@@ -260,7 +262,7 @@ mod tests {
 
         fn latest(&self) -> Vec<Measurement> {
             match &self.latest {
-                FakeLatest::Empty => Vec::new(),
+                FakeLatest::Rows => self.rows.clone(),
                 FakeLatest::Panics => panic!("the latest read fails"),
                 FakeLatest::Blocks(released, started) => {
                     let released = released.lock().expect("lock");
@@ -271,9 +273,9 @@ mod tests {
             }
         }
 
-        async fn series(&self, _query: &SeriesQuery) -> Result<Vec<Measurement>, io::Error> {
+        async fn series(&self, query: &SeriesQuery) -> Result<Vec<Measurement>, io::Error> {
             match &self.series {
-                FakeSeries::Empty => {}
+                FakeSeries::Rows => {}
                 FakeSeries::Fails => return Err(io::Error::other("the store is broken")),
                 FakeSeries::Panics => panic!("the series read fails"),
                 FakeSeries::Pending => pending().await,
@@ -283,7 +285,15 @@ mod tests {
                 }
                 FakeSeries::Takes(duration) => sleep(*duration).await,
             }
-            Ok(Vec::new())
+            let matches = |row: &&Measurement| {
+                row.metric == query.metric
+                    && (query.from..query.to).contains(&row.timestamp)
+                    && query
+                        .source_id
+                        .as_ref()
+                        .is_none_or(|id| *id == row.source_id)
+            };
+            Ok(self.rows.iter().filter(matches).cloned().collect())
         }
 
         async fn flush_due(&self, _now: Timestamp) -> Result<(), io::Error> {
@@ -422,6 +432,68 @@ mod tests {
         assert!(html.contains("Active (1)"));
         assert!(html.contains("31.5 °C at last notification"));
         assert!(html.contains(&room));
+    }
+
+    /// A store holding `rows`, and the example's thermometers.
+    fn state_holding(rows: Vec<Measurement>) -> Arc<TestState> {
+        let config: Config = EXAMPLE.parse().expect("example is valid");
+        let store = FakeStore {
+            rows,
+            ..FakeStore::default()
+        };
+        state_with(store, FakeAlerts::Fails, None, config.thermometers)
+    }
+
+    /// A temperature of the example's first room, `age` old.
+    fn room_temperature(celsius: f64, age: Duration) -> Measurement {
+        let config: Config = EXAMPLE.parse().expect("example is valid");
+        let age = i64::try_from(age.as_micros()).expect("short age");
+        Measurement {
+            timestamp: Timestamp::from_micros(Timestamp::now().as_micros() - age),
+            source_kind: SourceKind::Ble,
+            source_id: SourceId::from(config.thermometers[0].mac),
+            metric: Metric::Temperature,
+            value: celsius,
+        }
+    }
+
+    #[tokio::test]
+    async fn stored_values_reach_the_overview() {
+        let state = state_holding(vec![room_temperature(23.7, Duration::ZERO)]);
+        let (status, html) = read(TestState::overview(State(state)).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains(r#"<span class="metric-value">23.7</span>"#));
+    }
+
+    #[tokio::test]
+    async fn stored_values_reach_the_history_chart() {
+        // The 24 h window rolls with the clock, so a day change cannot move the row out.
+        let row = room_temperature(23.75, Duration::from_secs(3600));
+        let state = state_holding(vec![row]);
+        let response = TestState::history(State(state), Query(Vec::new())).await;
+        let (status, html) = read(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("23.75"));
+    }
+
+    #[tokio::test]
+    async fn stored_values_reach_the_health_table() {
+        // A day change before the page reads the clock leaves the rows in its 30 days.
+        let reading = |metric, value| Measurement {
+            timestamp: Timestamp::now(),
+            source_kind: SourceKind::Health,
+            source_id: SourceId::from(MacAddress::new([0; 6])),
+            metric,
+            value,
+        };
+        let state = state_holding(vec![
+            reading(Metric::Steps, 8431.0),
+            reading(Metric::RestingHeartRate, 52.0),
+        ]);
+        let (status, html) = read(TestState::health(State(state)).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains(r#"<td class="num">8431</td>"#));
+        assert!(html.contains(r#"<td class="num">52</td>"#));
     }
 
     async fn assert_only_the_rooms_are_unavailable(latest: FakeLatest, started: Option<&Notify>) {
