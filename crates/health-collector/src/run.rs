@@ -154,7 +154,7 @@ mod tests {
     use chrono::{DateTime, NaiveDate};
     use domain::{
         AttemptOutcome, ImportAttempt, ImportFailure, ImportJob, ImportStatus, Measurement,
-        SourceId, SourceKind, Timestamp,
+        SourceId, Timestamp,
     };
     use tokio::sync::watch;
     use tokio::time::timeout;
@@ -222,12 +222,7 @@ mod tests {
     impl Publisher for Down {
         type Error = io::Error;
 
-        async fn publish(
-            &self,
-            _source_kind: SourceKind,
-            _source_id: &SourceId,
-            _measurements: &[Measurement],
-        ) -> Result<(), io::Error> {
+        async fn publish(&self, _measurements: &[Measurement]) -> Result<(), io::Error> {
             Ok(())
         }
     }

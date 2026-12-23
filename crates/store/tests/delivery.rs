@@ -34,12 +34,7 @@ fn publish(
     batch: Vec<Measurement>,
 ) -> impl Future<Output = Result<(), StoreStopped>> {
     let publisher = publisher.clone();
-    async move {
-        let first = batch[0].clone();
-        publisher
-            .publish(first.source_kind, &first.source_id, &batch)
-            .await
-    }
+    async move { publisher.publish(&batch).await }
 }
 
 fn start<S: MeasurementStore + Send + Sync + 'static>(

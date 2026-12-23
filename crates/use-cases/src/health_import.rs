@@ -167,7 +167,7 @@ mod tests {
     use chrono::{Datelike, Days, NaiveDate};
     use domain::{
         AttemptEnd, AttemptOutcome, ImportAttempt, ImportCounts, ImportFailure, ImportJob,
-        Measurement, SourceId, SourceKind, Timestamp,
+        Measurement, SourceId, Timestamp,
     };
     use tokio::time::Instant;
 
@@ -196,12 +196,7 @@ mod tests {
     impl Publisher for TestPublisher {
         type Error = io::Error;
 
-        async fn publish(
-            &self,
-            _source_kind: SourceKind,
-            _source_id: &SourceId,
-            measurements: &[Measurement],
-        ) -> Result<(), io::Error> {
+        async fn publish(&self, measurements: &[Measurement]) -> Result<(), io::Error> {
             self.stamps
                 .lock()
                 .expect("lock")

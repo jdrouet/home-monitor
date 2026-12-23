@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use domain::{SourceId, SourceKind};
+use domain::SourceId;
 use tokio::time::interval;
 use tracing::warn;
 
@@ -35,10 +35,7 @@ async fn collect_once<W: WeatherProvider, P: Publisher>(
         }
     };
     let batch = report.measurements(source_id);
-    if let Err(error) = publisher
-        .publish(SourceKind::Weather, source_id, &batch)
-        .await
-    {
+    if let Err(error) = publisher.publish(&batch).await {
         warn!(%error, "weather publish failed, skipping this poll");
     }
 }
@@ -94,28 +91,22 @@ mod tests {
     #[derive(Default)]
     struct TestPublisher {
         failures_left: Mutex<u32>,
-        published: Mutex<Vec<(SourceKind, SourceId, Vec<Measurement>)>>,
+        published: Mutex<Vec<Vec<Measurement>>>,
     }
 
     impl Publisher for TestPublisher {
         type Error = io::Error;
 
-        async fn publish(
-            &self,
-            source_kind: SourceKind,
-            source_id: &SourceId,
-            measurements: &[Measurement],
-        ) -> Result<(), io::Error> {
+        async fn publish(&self, measurements: &[Measurement]) -> Result<(), io::Error> {
             let mut failures_left = self.failures_left.lock().expect("lock");
             if *failures_left > 0 {
                 *failures_left -= 1;
                 return Err(io::Error::other("store down"));
             }
-            self.published.lock().expect("lock").push((
-                source_kind,
-                source_id.clone(),
-                measurements.to_vec(),
-            ));
+            self.published
+                .lock()
+                .expect("lock")
+                .push(measurements.to_vec());
             Ok(())
         }
     }
@@ -137,10 +128,12 @@ mod tests {
         run(&provider, &publisher).await;
         let published = publisher.published.lock().expect("lock");
         assert_eq!(published.len(), 3);
-        for (kind, id, batch) in published.iter() {
-            assert_eq!(*kind, SourceKind::Weather);
-            assert_eq!(id.as_str(), "open-meteo");
+        for batch in published.iter() {
             assert_eq!(batch.len(), 5);
+            for measurement in batch {
+                assert_eq!(measurement.source_kind, SourceKind::Weather);
+                assert_eq!(measurement.source_id.as_str(), "open-meteo");
+            }
         }
     }
 

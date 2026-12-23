@@ -76,17 +76,14 @@ mod tests {
         let (publisher, deliveries) = store::store_publisher();
         let (saved, mut measurements) = mpsc::channel(1);
         let collector = async move {
-            let source_id = SourceId::from("open-meteo".to_owned());
             let reading = Measurement {
                 timestamp: Timestamp::from_micros(1),
                 source_kind: SourceKind::Weather,
-                source_id: source_id.clone(),
+                source_id: SourceId::from("open-meteo".to_owned()),
                 metric: Metric::Temperature,
                 value: 21.5,
             };
-            let _ = publisher
-                .publish(SourceKind::Weather, &source_id, &[reading])
-                .await;
+            let _ = publisher.publish(&[reading]).await;
             pending().await
         };
         let alerter = async move {

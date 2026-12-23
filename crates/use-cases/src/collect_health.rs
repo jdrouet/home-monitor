@@ -1,7 +1,6 @@
 use chrono::NaiveDate;
 use domain::{
-    AttemptEnd, AttemptOutcome, ImportAttempt, ImportCounts, ImportFailure, SourceId, SourceKind,
-    Timestamp,
+    AttemptEnd, AttemptOutcome, ImportAttempt, ImportCounts, ImportFailure, SourceId, Timestamp,
 };
 use tracing::{error, warn};
 
@@ -103,10 +102,7 @@ pub async fn collect_health<H: HealthProvider, P: Publisher>(
             counts.empty += 1;
             continue;
         }
-        match publisher
-            .publish(SourceKind::Health, source_id, &batch)
-            .await
-        {
+        match publisher.publish(&batch).await {
             Ok(()) => {
                 fetched.push(day.date);
                 counts.stored += 1;
@@ -214,29 +210,23 @@ mod tests {
     #[derive(Default)]
     struct TestPublisher {
         failing: HashSet<i64>,
-        published: Mutex<Vec<(SourceKind, SourceId, Vec<Measurement>)>>,
+        published: Mutex<Vec<Vec<Measurement>>>,
     }
 
     impl Publisher for TestPublisher {
         type Error = io::Error;
 
-        async fn publish(
-            &self,
-            source_kind: SourceKind,
-            source_id: &SourceId,
-            measurements: &[Measurement],
-        ) -> Result<(), io::Error> {
+        async fn publish(&self, measurements: &[Measurement]) -> Result<(), io::Error> {
             if measurements
                 .iter()
                 .any(|measurement| self.failing.contains(&measurement.timestamp.as_micros()))
             {
                 return Err(io::Error::other("store down"));
             }
-            self.published.lock().expect("lock").push((
-                source_kind,
-                source_id.clone(),
-                measurements.to_vec(),
-            ));
+            self.published
+                .lock()
+                .expect("lock")
+                .push(measurements.to_vec());
             Ok(())
         }
     }
@@ -256,7 +246,7 @@ mod tests {
             .lock()
             .expect("lock")
             .iter()
-            .map(|(_, _, batch)| batch[0].timestamp.as_micros())
+            .map(|batch| batch[0].timestamp.as_micros())
             .collect()
     }
 
@@ -271,8 +261,8 @@ mod tests {
         assert_eq!(outcome, completed(&[1, 2], counts(2, 0, 0)));
         assert_eq!(stamps(&publisher), [1, 2]);
         let published = publisher.published.lock().expect("lock");
-        assert_eq!(published[0].0, SourceKind::Health);
-        assert_eq!(published[0].1.as_str(), "garmin");
+        assert_eq!(published[0][0].source_kind, SourceKind::Health);
+        assert_eq!(published[0][0].source_id.as_str(), "garmin");
     }
 
     #[tokio::test]

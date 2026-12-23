@@ -24,10 +24,7 @@ pub async fn report_session<P: Publisher>(
         metric: Metric::SessionValid,
         value,
     };
-    if let Err(error) = publisher
-        .publish(SourceKind::Health, source_id, &[measurement])
-        .await
-    {
+    if let Err(error) = publisher.publish(&[measurement]).await {
         warn!(%error, "session status publish failed");
     }
 }
@@ -48,26 +45,20 @@ mod tests {
     #[derive(Default)]
     struct TestPublisher {
         failing: bool,
-        published: Mutex<Vec<(SourceKind, SourceId, Vec<Measurement>)>>,
+        published: Mutex<Vec<Vec<Measurement>>>,
     }
 
     impl Publisher for TestPublisher {
         type Error = io::Error;
 
-        async fn publish(
-            &self,
-            source_kind: SourceKind,
-            source_id: &SourceId,
-            measurements: &[Measurement],
-        ) -> Result<(), io::Error> {
+        async fn publish(&self, measurements: &[Measurement]) -> Result<(), io::Error> {
             if self.failing {
                 return Err(io::Error::other("store down"));
             }
-            self.published.lock().expect("lock").push((
-                source_kind,
-                source_id.clone(),
-                measurements.to_vec(),
-            ));
+            self.published
+                .lock()
+                .expect("lock")
+                .push(measurements.to_vec());
             Ok(())
         }
     }
@@ -96,15 +87,12 @@ mod tests {
         .await;
         let published = publisher.published.lock().expect("lock");
         assert_eq!(published.len(), 1);
-        let (kind, id, batch) = &published[0];
-        assert_eq!(*kind, SourceKind::Health);
-        assert_eq!(id.as_str(), "garmin");
         assert_eq!(
-            *batch,
+            published[0],
             [Measurement {
                 timestamp: Timestamp::from_micros(7),
                 source_kind: SourceKind::Health,
-                source_id: id.clone(),
+                source_id: SourceId::from("garmin".to_owned()),
                 metric: Metric::SessionValid,
                 value: 1.0,
             }]
@@ -116,8 +104,8 @@ mod tests {
         let publisher = TestPublisher::default();
         report(&publisher, session_failed()).await;
         let published = publisher.published.lock().expect("lock");
-        assert_eq!(published[0].2[0].value, 0.0);
-        assert_eq!(published[0].2[0].metric, Metric::SessionValid);
+        assert_eq!(published[0][0].value, 0.0);
+        assert_eq!(published[0][0].metric, Metric::SessionValid);
     }
 
     #[tokio::test]

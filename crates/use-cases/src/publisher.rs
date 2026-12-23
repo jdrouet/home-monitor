@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use domain::{Measurement, SourceId, SourceKind};
+use domain::Measurement;
 
 /// Hands measurements to the store.
 pub trait Publisher {
@@ -9,8 +9,6 @@ pub trait Publisher {
     /// Returns `Ok` only once the batch is saved.
     fn publish(
         &self,
-        source_kind: SourceKind,
-        source_id: &SourceId,
         measurements: &[Measurement],
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }

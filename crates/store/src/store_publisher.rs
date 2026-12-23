@@ -1,4 +1,4 @@
-use domain::{Measurement, SourceId, SourceKind};
+use domain::Measurement;
 use tokio::sync::{mpsc, oneshot};
 use use_cases::Publisher;
 
@@ -30,12 +30,7 @@ pub fn store_publisher() -> (StorePublisher, Deliveries) {
 impl Publisher for StorePublisher {
     type Error = StoreStopped;
 
-    async fn publish(
-        &self,
-        _source_kind: SourceKind,
-        _source_id: &SourceId,
-        measurements: &[Measurement],
-    ) -> Result<(), StoreStopped> {
+    async fn publish(&self, measurements: &[Measurement]) -> Result<(), StoreStopped> {
         let (saved, answer) = oneshot::channel();
         let delivery = Delivery {
             batch: measurements.to_vec(),

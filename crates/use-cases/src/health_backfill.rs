@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use domain::{
     AttemptEnd, AttemptOutcome, ImportAttempt, ImportCounts, ImportFailure, Measurement, SourceId,
-    SourceKind, Timestamp,
+    Timestamp,
 };
 use tracing::{error, info, warn};
 
@@ -179,11 +179,7 @@ impl<H: HealthProvider, P: Publisher, S: BackfillStore> HealthBackfill<'_, H, P,
             info!(%date, "backfill day empty, garmin returned no figures");
             return Step::Empty;
         }
-        match self
-            .publisher
-            .publish(SourceKind::Health, self.source_id, batch)
-            .await
-        {
+        match self.publisher.publish(batch).await {
             Ok(()) => {
                 info!(%date, metrics = batch.len(), "backfill day stored");
                 Step::Stored
@@ -206,9 +202,7 @@ mod tests {
     use std::time::Duration;
 
     use chrono::{Datelike, NaiveDate};
-    use domain::{
-        AttemptOutcome, ImportCounts, ImportFailure, Measurement, SourceId, SourceKind, Timestamp,
-    };
+    use domain::{AttemptOutcome, ImportCounts, ImportFailure, Measurement, SourceId, Timestamp};
     use tokio::time::sleep;
     use tracing_subscriber::fmt::MakeWriter;
 
@@ -322,7 +316,7 @@ mod tests {
     #[derive(Default)]
     struct TestPublisher {
         failing: HashSet<i64>,
-        published: Mutex<Vec<(SourceKind, SourceId, Vec<Measurement>)>>,
+        published: Mutex<Vec<Vec<Measurement>>>,
     }
 
     impl TestPublisher {
@@ -331,7 +325,7 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .iter()
-                .map(|(_, _, batch)| batch[0].timestamp.as_micros())
+                .map(|batch| batch[0].timestamp.as_micros())
                 .collect()
         }
     }
@@ -339,23 +333,17 @@ mod tests {
     impl Publisher for TestPublisher {
         type Error = io::Error;
 
-        async fn publish(
-            &self,
-            source_kind: SourceKind,
-            source_id: &SourceId,
-            measurements: &[Measurement],
-        ) -> Result<(), io::Error> {
+        async fn publish(&self, measurements: &[Measurement]) -> Result<(), io::Error> {
             if measurements
                 .iter()
                 .any(|measurement| self.failing.contains(&measurement.timestamp.as_micros()))
             {
                 return Err(io::Error::other("store down"));
             }
-            self.published.lock().expect("lock").push((
-                source_kind,
-                source_id.clone(),
-                measurements.to_vec(),
-            ));
+            self.published
+                .lock()
+                .expect("lock")
+                .push(measurements.to_vec());
             Ok(())
         }
     }

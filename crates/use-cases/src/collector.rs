@@ -71,7 +71,7 @@ impl Collector {
 
     async fn flush<P: Publisher>(&mut self, publisher: &P) {
         for (source_id, batch) in self.drain() {
-            if let Err(error) = publisher.publish(SourceKind::Ble, &source_id, &batch).await {
+            if let Err(error) = publisher.publish(&batch).await {
                 warn!(source_id = source_id.as_str(), %error, "publish failed, keeping measurements for the next flush");
                 self.requeue(source_id, batch);
             }
@@ -316,12 +316,7 @@ mod tests {
     impl Publisher for TestPublisher {
         type Error = io::Error;
 
-        async fn publish(
-            &self,
-            _source_kind: SourceKind,
-            _source_id: &SourceId,
-            measurements: &[Measurement],
-        ) -> Result<(), io::Error> {
+        async fn publish(&self, measurements: &[Measurement]) -> Result<(), io::Error> {
             let mut failures_left = self.failures_left.lock().expect("lock");
             if *failures_left > 0 {
                 *failures_left -= 1;
