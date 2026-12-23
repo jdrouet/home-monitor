@@ -19,7 +19,7 @@ tracing.workspace = true
 use-cases.workspace = true
 
 [dev-dependencies]
-tracing-subscriber.workspace = true
+tokio = { workspace = true, features = ["sync", "test-util"] }
 
 [lints]
 workspace = true

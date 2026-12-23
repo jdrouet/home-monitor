@@ -1,60 +1,67 @@
-use std::sync::Arc;
-
-use axum::Router;
-use axum::extract::State;
-use axum::http::header;
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use domain::{ImportStatus, Timestamp, import_report};
+use config::HealthCollectorConfig;
+use domain::{ImportStatus, Timestamp};
 use garmin_connect::GarminConnect;
 use state_file::{ActivityCursorFile, BackfillFile};
 use tokio::sync::watch;
-use use_cases::ImportCursors;
+use use_cases::{ImportCursors, ImportReader};
+
+use crate::run::{ACTIVITIES_FILE, ARCHIVE_FILE, BACKFILL_FILE, GAP_FILE};
 
 /// The recorded job status joined with the progress read from the cursors.
 pub struct ImportView {
-    pub jobs: watch::Receiver<ImportStatus>,
-    pub cursors: ImportCursors<BackfillFile, ActivityCursorFile>,
+    jobs: watch::Receiver<ImportStatus>,
+    cursors: ImportCursors<BackfillFile, ActivityCursorFile>,
 }
 
 impl ImportView {
-    /// The encoded report at `now`. The next pull is the one the pull loop
-    /// recorded, never recomputed here.
-    pub fn report(&self, now: Timestamp) -> Vec<u8> {
-        let jobs = self.jobs.borrow().clone();
-        let status = self.cursors.status::<GarminConnect>(jobs, now);
-        import_report::encode(&status)
+    pub fn new(section: &HealthCollectorConfig, jobs: watch::Receiver<ImportStatus>) -> Self {
+        let path = |name: &str| section.token_file.with_file_name(name);
+        Self {
+            jobs,
+            cursors: ImportCursors {
+                gap: BackfillFile::new(path(GAP_FILE)),
+                yearly: BackfillFile::new(path(BACKFILL_FILE)),
+                activities: ActivityCursorFile::new(path(ACTIVITIES_FILE)),
+                archive: BackfillFile::new(path(ARCHIVE_FILE)),
+            },
+        }
     }
 }
 
-pub fn router(view: ImportView) -> Router {
-    Router::new()
-        .route("/healthz", get(|| async { "ok" }))
-        .route("/imports", get(imports))
-        .with_state(Arc::new(view))
-}
-
-async fn imports(State(view): State<Arc<ImportView>>) -> Response {
-    let body = view.report(Timestamp::now());
-    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+impl ImportReader for ImportView {
+    /// The next pull is the one the pull loop recorded, never recomputed here.
+    fn status(&self, now: Timestamp) -> ImportStatus {
+        let jobs = self.jobs.borrow().clone();
+        self.cursors.status::<GarminConnect>(jobs, now)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use axum::body::to_bytes;
-    use axum::extract::State;
-    use axum::http::{StatusCode, header};
+    use chrono::NaiveDate;
+    use config::Config;
     use domain::{
         AttemptEnd, AttemptOutcome, ImportAttempt, ImportCounts, ImportEta, ImportFailure,
-        ImportJob, ImportProgress, ImportStatus, Timestamp, import_report,
+        ImportJob, ImportProgress, ImportStatus, Timestamp,
     };
     use state_file::{ActivityCursorFile, BackfillFile};
     use tokio::sync::watch;
-    use use_cases::ImportCursors;
+    use use_cases::{
+        ActivityCursor, ActivityCursorStore, BackfillCursor, BackfillStore, ImportCursors,
+        ImportReader,
+    };
 
-    use super::{ImportView, imports};
+    use crate::run::{ACTIVITIES_FILE, ARCHIVE_FILE, BACKFILL_FILE, GAP_FILE};
+
+    use super::ImportView;
+
+    const EXAMPLE: &str = include_str!("../../../config.example.toml");
+
+    fn date(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 1, day).expect("valid date")
+    }
 
     fn missing(name: &str) -> PathBuf {
         PathBuf::from("/nonexistent-health-collector-dir").join(name)
@@ -99,8 +106,7 @@ mod tests {
     #[test]
     fn the_report_holds_the_recorded_job_and_the_next_pull() {
         let (_sender, view) = view(recorded());
-        let status = import_report::decode(&view.report(Timestamp::from_micros(50)))
-            .expect("a valid report");
+        let status = view.status(Timestamp::from_micros(50));
         assert_eq!(status.next_pull, Some(Timestamp::from_micros(100)));
         let workouts = &status.jobs[&ImportJob::Workouts];
         assert_eq!(workouts.retry_at, Some(Timestamp::from_micros(100)));
@@ -124,8 +130,7 @@ mod tests {
             None,
         );
         let (_sender, view) = view(status);
-        let report = import_report::decode(&view.report(Timestamp::from_micros(50)))
-            .expect("a valid report");
+        let report = view.status(Timestamp::from_micros(50));
         let job = &report.jobs[&ImportJob::HealthHistory];
         assert_eq!(job.progress, None::<ImportProgress>);
         assert_eq!(job.eta, Some(ImportEta::Unknown));
@@ -134,23 +139,59 @@ mod tests {
     #[test]
     fn a_new_record_shows_in_the_next_report() {
         let (sender, view) = view(ImportStatus::default());
-        let before = import_report::decode(&view.report(Timestamp::from_micros(0))).expect("ok");
+        let before = view.status(Timestamp::from_micros(0));
         assert!(before.jobs.is_empty() || before.jobs.values().all(|job| job.attempts.is_empty()));
         sender.send_replace(recorded());
-        let after = import_report::decode(&view.report(Timestamp::from_micros(0))).expect("ok");
+        let after = view.status(Timestamp::from_micros(0));
         assert_eq!(after.jobs[&ImportJob::Workouts].attempts.len(), 1);
     }
 
-    #[tokio::test]
-    async fn the_endpoint_answers_json_with_the_report() {
-        let (_sender, view) = view(recorded());
-        let response = imports(State(std::sync::Arc::new(view))).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body reads");
-        let status = import_report::decode(&body).expect("a valid report");
-        assert_eq!(status.next_pull, Some(Timestamp::from_micros(100)));
+    #[test]
+    fn each_job_takes_its_progress_from_its_own_cursor_file() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let token_file = folder.path().join("tokens.json");
+        let section = format!(
+            "[health_collector]\ntoken_file = \"{}\"\n",
+            token_file.display()
+        );
+        let config: Config = EXAMPLE
+            .replace("[health_collector]\n", &section)
+            .parse()
+            .expect("config is valid");
+        for (file, next) in [(GAP_FILE, 10), (BACKFILL_FILE, 11), (ARCHIVE_FILE, 12)] {
+            let cursor = BackfillCursor {
+                next: date(next),
+                last: date(20),
+            };
+            BackfillFile::new(folder.path().join(file))
+                .save(&cursor)
+                .expect("cursor saves");
+        }
+        let walked = ActivityCursor {
+            done: true,
+            ..ActivityCursor::fresh()
+        };
+        ActivityCursorFile::new(folder.path().join(ACTIVITIES_FILE))
+            .save(&walked)
+            .expect("cursor saves");
+
+        let section = config.health_collector.expect("section is present");
+        let (_sender, jobs) = watch::channel(ImportStatus::default());
+        let status = ImportView::new(&section, jobs).status(Timestamp::from_micros(0));
+
+        let days = |done, left| {
+            Some(ImportProgress::Days {
+                done_through: date(done),
+                left,
+            })
+        };
+        let progress = |job| status.jobs[&job].progress;
+        assert_eq!(progress(ImportJob::MissedDays), days(9, 11));
+        assert_eq!(progress(ImportJob::HealthHistory), days(10, 10));
+        assert_eq!(progress(ImportJob::DailyArchive), days(11, 9));
+        assert_eq!(
+            progress(ImportJob::Workouts),
+            Some(ImportProgress::Workouts { complete: true })
+        );
     }
 }

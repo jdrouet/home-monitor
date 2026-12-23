@@ -30,6 +30,7 @@ mod history;
 mod import_copy;
 mod import_notification;
 mod import_progress;
+mod import_reader;
 mod import_retry;
 mod import_summary;
 mod import_window;
@@ -42,6 +43,8 @@ mod offline_notification;
 mod overview;
 mod publisher;
 mod raw_archive;
+mod read_error;
+mod read_part;
 mod report_session;
 mod temperature_notification;
 #[cfg(test)]
@@ -81,6 +84,7 @@ pub use history::{
 };
 pub use import_copy::{job_name, no_counts_text, retries_failed_text};
 pub use import_progress::ImportCursors;
+pub use import_reader::ImportReader;
 pub use import_retry::MAX_RETRIES;
 pub use import_summary::{ImportLine, ImportState, ImportSummary, build_import_summary};
 pub use latest_values::LatestValues;
@@ -93,6 +97,8 @@ pub use overview::{
 };
 pub use publisher::Publisher;
 pub use raw_archive::RawArchive;
+pub use read_error::ReadError;
+pub use read_part::{READ_LIMIT, read_part, read_part_blocking};
 pub use report_session::report_session;
 pub use weather_provider::WeatherProvider;
 pub use weather_report::WeatherReport;

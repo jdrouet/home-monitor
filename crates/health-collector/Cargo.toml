@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-axum.workspace = true
 chrono.workspace = true
 config.workspace = true
 domain.workspace = true
@@ -15,10 +14,11 @@ mqtt.workspace = true
 paris-clock.workspace = true
 rpassword = "7"
 state-file.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 use-cases.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [lints]
