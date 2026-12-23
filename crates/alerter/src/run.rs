@@ -1,11 +1,11 @@
 use std::convert::Infallible;
 use std::env::{self, VarError};
+use std::net::SocketAddr;
 use std::time::Duration;
 
-use anyhow::{Context, anyhow};
+use anyhow::anyhow;
 use config::Config;
 use domain::{AlertState, Timestamp};
-use import_client::ImportClient;
 use ntfy::{NtfyNotifier, NtfyTopic};
 use paris_clock::paris_datetime;
 use reqwest::Url;
@@ -16,22 +16,14 @@ use tokio::time::{Instant, MissedTickBehavior, interval, interval_at};
 use tracing::warn;
 use use_cases::{AlertStateStore, Alerts, Notifier};
 
-mod import_client;
-mod router;
+use crate::import_client::ImportClient;
+use crate::router;
 
 const CLIENT_ID: &str = "alerter";
 const TOPIC_ENV: &str = "NTFY_TOPIC";
 const CHECK_PERIOD: Duration = Duration::from_secs(60);
 const POLL_PERIOD: Duration = Duration::from_secs(60);
 const POLL_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
-    let config = config::load()?;
-    let notifier = notifier(&config)?;
-    run(config, notifier).await
-}
 
 fn notifier(config: &Config) -> anyhow::Result<NtfyNotifier> {
     let topic = topic_from_env(env::var(TOPIC_ENV))?;
@@ -44,24 +36,24 @@ fn topic_from_env(value: Result<String, VarError>) -> anyhow::Result<NtfyTopic> 
     Ok(value.parse()?)
 }
 
-/// The client for the health collector's import status; absent without a
-/// `[health_collector]` section. The URL is checked either way, so a bad one
-/// stops the alerter at startup.
-fn import_client(config: &Config) -> anyhow::Result<Option<ImportClient>> {
-    let url = Url::parse(&config.alerter.health_collector_url)
-        .and_then(|base| base.join("imports"))
-        .context("[alerter] health_collector_url is not a valid URL")?;
-    Ok(config
-        .health_collector
-        .as_ref()
-        .map(|_| ImportClient::new(url, POLL_TIMEOUT)))
+/// The client for the health collector's import status; absent without one.
+fn import_client(health_collector: Option<SocketAddr>) -> anyhow::Result<Option<ImportClient>> {
+    let Some(address) = health_collector else {
+        return Ok(None);
+    };
+    let url = Url::parse(&format!("http://{address}/imports"))?;
+    Ok(Some(ImportClient::new(url, POLL_TIMEOUT)))
 }
 
-async fn run(config: Config, notifier: NtfyNotifier) -> anyhow::Result<()> {
-    let imports = import_client(&config)?;
-    let store = StateFile::new(config.alerter.state_file.clone());
+pub async fn run(
+    config: Config,
+    listener: TcpListener,
+    health_collector: Option<SocketAddr>,
+) -> anyhow::Result<Infallible> {
+    let notifier = notifier(&config)?;
+    let imports = import_client(health_collector)?;
+    let store = StateFile::new(config.alerter.state_path());
     let alerts = Alerts::new(&config.thermometers, &store, Timestamp::now());
-    let listener = TcpListener::bind(config.alerter.http_listen).await?;
     let (report, reader) = watch::channel(alerts.state(Timestamp::now()));
     tokio::select! {
         served = axum::serve(listener, router::router(reader)) => Err(anyhow!("http server ended: {served:?}")),

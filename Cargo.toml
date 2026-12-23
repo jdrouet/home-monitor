@@ -7,16 +7,20 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+alerter = { path = "crates/alerter" }
 anyhow = "1"
 askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+ble-collector = { path = "crates/ble-collector" }
 bluez = { path = "crates/bluez" }
 bthome = { path = "crates/bthome" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = { version = "0.10", default-features = false }
 config = { path = "crates/config" }
+dashboard = { path = "crates/dashboard" }
 domain = { path = "crates/domain" }
 garmin-connect = { path = "crates/garmin-connect" }
+health-collector = { path = "crates/health-collector" }
 mqtt = { path = "crates/mqtt" }
 ntfy = { path = "crates/ntfy" }
 open-meteo = { path = "crates/open-meteo" }
@@ -26,6 +30,7 @@ rumqttc = { version = "0.25", default-features = false }
 serde = { version = "1", features = ["derive"] }
 state-file = { path = "crates/state-file" }
 storage = { path = "crates/storage" }
+store = { path = "crates/store" }
 serde_json = "1"
 thiserror = "2"
 toml = "1"
@@ -33,6 +38,7 @@ tokio = { version = "1", default-features = false }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 use-cases = { path = "crates/use-cases" }
+weather-collector = { path = "crates/weather-collector" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

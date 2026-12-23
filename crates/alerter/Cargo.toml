@@ -17,10 +17,10 @@ state-file.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
-tracing-subscriber.workspace = true
 use-cases.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

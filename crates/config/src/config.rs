@@ -7,22 +7,25 @@ use std::str::FromStr;
 
 use domain::Thermometer;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::ConfigError;
 
 const PATH_ENV: &str = "HOME_MONITOR_CONFIG";
 const DEFAULT_PATH: &str = "config.toml";
-const DEFAULT_STATE_FILE: &str = "/data/alerts.json";
+const DEFAULT_STATE_FILE: &str = "/alerter/alerts.json";
+// Existing files may place the state under the folder the store now owns.
+const STORE_DIR: &str = "/data";
+const ALERTER_DIR: &str = "/alerter";
 const DEFAULT_TOKEN_FILE: &str = "/tokens/garmin_tokens.json";
 const DEFAULT_ARCHIVE_DIR: &str = "/archive/garmin";
-const DEFAULT_ALERTER_URL: &str = "http://alerter:8080";
-const DEFAULT_HEALTH_COLLECTOR_URL: &str = "http://health-collector:8080";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub mqtt: MqttConfig,
-    pub ble_collector: ServiceConfig,
+    #[serde(default)]
+    pub ble_collector: BleCollectorConfig,
     pub store: StoreConfig,
     pub dashboard: DashboardConfig,
     pub alerter: AlerterConfig,
@@ -38,16 +41,17 @@ pub struct MqttConfig {
     pub port: u16,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+// The `IgnoredAny` keys keep config files from before the single program valid.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ServiceConfig {
-    pub http_listen: SocketAddr,
+pub struct BleCollectorConfig {
+    http_listen: Option<IgnoredAny>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreConfig {
-    pub http_listen: SocketAddr,
+    http_listen: Option<IgnoredAny>,
     pub data_dir: PathBuf,
 }
 
@@ -55,30 +59,19 @@ pub struct StoreConfig {
 #[serde(deny_unknown_fields)]
 pub struct DashboardConfig {
     pub http_listen: SocketAddr,
-    pub store_url: String,
-    #[serde(default = "default_alerter_url")]
-    pub alerter_url: String,
-    #[serde(default = "default_health_collector_url")]
-    pub health_collector_url: String,
-}
-
-fn default_alerter_url() -> String {
-    DEFAULT_ALERTER_URL.to_owned()
+    store_url: Option<IgnoredAny>,
+    alerter_url: Option<IgnoredAny>,
+    health_collector_url: Option<IgnoredAny>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AlerterConfig {
-    pub http_listen: SocketAddr,
+    http_listen: Option<IgnoredAny>,
     pub ntfy_url: String,
     #[serde(default = "default_state_file")]
-    pub state_file: PathBuf,
-    #[serde(default = "default_health_collector_url")]
-    pub health_collector_url: String,
-}
-
-fn default_health_collector_url() -> String {
-    DEFAULT_HEALTH_COLLECTOR_URL.to_owned()
+    state_file: PathBuf,
+    health_collector_url: Option<IgnoredAny>,
 }
 
 fn default_state_file() -> PathBuf {
@@ -88,7 +81,7 @@ fn default_state_file() -> PathBuf {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WeatherCollectorConfig {
-    pub http_listen: SocketAddr,
+    http_listen: Option<IgnoredAny>,
     pub latitude: f64,
     pub longitude: f64,
 }
@@ -96,7 +89,7 @@ pub struct WeatherCollectorConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthCollectorConfig {
-    pub http_listen: SocketAddr,
+    http_listen: Option<IgnoredAny>,
     #[serde(default = "default_token_file")]
     pub token_file: PathBuf,
     #[serde(default = "default_archive_dir")]
@@ -109,6 +102,16 @@ fn default_token_file() -> PathBuf {
 
 fn default_archive_dir() -> PathBuf {
     PathBuf::from(DEFAULT_ARCHIVE_DIR)
+}
+
+impl AlerterConfig {
+    /// Where the alert state lives: a path under `/data` moves to `/alerter`.
+    pub fn state_path(&self) -> PathBuf {
+        self.state_file.strip_prefix(STORE_DIR).map_or_else(
+            |_| self.state_file.clone(),
+            |rest| Path::new(ALERTER_DIR).join(rest),
+        )
+    }
 }
 
 impl WeatherCollectorConfig {
@@ -134,6 +137,57 @@ impl FromStr for Config {
 }
 
 impl Config {
+    /// One line for each setting that no longer does what the file says.
+    pub fn warnings(&self) -> Vec<String> {
+        let weather = self.weather_collector.as_ref();
+        let health = self.health_collector.as_ref();
+        let keys = [
+            (
+                "ble_collector",
+                "http_listen",
+                self.ble_collector.http_listen,
+            ),
+            ("store", "http_listen", self.store.http_listen),
+            ("dashboard", "store_url", self.dashboard.store_url),
+            ("dashboard", "alerter_url", self.dashboard.alerter_url),
+            (
+                "dashboard",
+                "health_collector_url",
+                self.dashboard.health_collector_url,
+            ),
+            ("alerter", "http_listen", self.alerter.http_listen),
+            (
+                "alerter",
+                "health_collector_url",
+                self.alerter.health_collector_url,
+            ),
+            (
+                "weather_collector",
+                "http_listen",
+                weather.and_then(|section| section.http_listen),
+            ),
+            (
+                "health_collector",
+                "http_listen",
+                health.and_then(|section| section.http_listen),
+            ),
+        ];
+        let mut warnings: Vec<String> = keys
+            .into_iter()
+            .filter(|(_, _, value)| value.is_some())
+            .map(|(section, key, _)| format!("[{section}] {key} is ignored"))
+            .collect();
+        let state_path = self.alerter.state_path();
+        if state_path != self.alerter.state_file {
+            warnings.push(format!(
+                "[alerter] state_file {} is now {}",
+                self.alerter.state_file.display(),
+                state_path.display()
+            ));
+        }
+        warnings
+    }
+
     fn validate(&self) -> Result<(), ConfigError> {
         let mut macs = HashSet::new();
         let mut rooms = HashSet::new();
@@ -179,9 +233,11 @@ mod tests {
 
     const EXAMPLE: &str = include_str!("../../../config.example.toml");
 
-    const WEATHER_SECTION: &str = "[weather_collector]\nhttp_listen = \"0.0.0.0:8080\"\n# Outdoor weather location (Open-Meteo), in decimal degrees.\nlatitude = 48.8566\nlongitude = 2.3522\n\n";
+    const BEFORE_ONE_PROGRAM: &str = include_str!("../testdata/before-one-program.toml");
 
-    const HEALTH_SECTION: &str = "[health_collector]\n# Garmin tokens come from `health-collector login`.\nhttp_listen = \"0.0.0.0:8080\"\n# archive_dir = \"/archive/garmin\"\n\n";
+    const WEATHER_SECTION: &str = "[weather_collector]\n# Outdoor weather location (Open-Meteo), in decimal degrees.\nlatitude = 48.8566\nlongitude = 2.3522\n\n";
+
+    const HEALTH_SECTION: &str = "[health_collector]\n# Garmin tokens come from `home-monitor health-collector login`.\n# archive_dir = \"/archive/garmin\"\n\n";
 
     fn example_without(section: &str) -> String {
         EXAMPLE.replace(section, "")
@@ -198,66 +254,49 @@ mod tests {
         assert_eq!(rooms, ["bedroom", "office", "living room"]);
         assert_eq!(config.mqtt.host, "mosquitto");
         assert_eq!(config.mqtt.port, 1883);
-        assert_eq!(config.dashboard.store_url, "http://store:8080");
         assert_eq!(config.store.data_dir, Path::new("/data"));
         assert_eq!(config.alerter.ntfy_url, "http://ntfy");
     }
 
     #[test]
-    fn alerter_url_defaults_to_the_alerter_service() {
-        let config: Config = EXAMPLE.parse().expect("example is valid");
-        assert_eq!(config.dashboard.alerter_url, "http://alerter:8080");
-    }
-
-    #[test]
-    fn alerter_url_can_be_set() {
-        let text = EXAMPLE.replace(
-            "store_url = \"http://store:8080\"\n",
-            "store_url = \"http://store:8080\"\nalerter_url = \"http://other:9000\"\n",
-        );
+    fn every_ignored_key_of_an_old_config_is_named_once() {
+        let text = BEFORE_ONE_PROGRAM
+            .replace(
+                "store_url = \"http://store:8080\"\n",
+                "store_url = \"http://store:8080\"\nalerter_url = \"http://other:9000\"\nhealth_collector_url = \"http://other:9000\"\n",
+            )
+            .replace(
+                "ntfy_url = \"http://ntfy\"\n",
+                "ntfy_url = \"http://ntfy\"\nhealth_collector_url = \"http://other:9000\"\n",
+            );
         let config: Config = text.parse().expect("config is valid");
-        assert_eq!(config.dashboard.alerter_url, "http://other:9000");
-    }
-
-    #[test]
-    fn dashboard_health_collector_url_defaults_and_can_be_set() {
-        let config: Config = EXAMPLE.parse().expect("example is valid");
         assert_eq!(
-            config.dashboard.health_collector_url,
-            "http://health-collector:8080"
+            config.warnings(),
+            [
+                "[ble_collector] http_listen is ignored",
+                "[store] http_listen is ignored",
+                "[dashboard] store_url is ignored",
+                "[dashboard] alerter_url is ignored",
+                "[dashboard] health_collector_url is ignored",
+                "[alerter] http_listen is ignored",
+                "[alerter] health_collector_url is ignored",
+                "[weather_collector] http_listen is ignored",
+                "[health_collector] http_listen is ignored",
+            ]
         );
-        let text = EXAMPLE.replace(
-            "store_url = \"http://store:8080\"\n",
-            "store_url = \"http://store:8080\"\nhealth_collector_url = \"http://other:9000\"\n",
-        );
-        let config: Config = text.parse().expect("config is valid");
-        assert_eq!(config.dashboard.health_collector_url, "http://other:9000");
     }
 
     #[test]
-    fn health_collector_url_defaults_to_the_collector_service() {
+    fn the_example_has_no_ignored_setting() {
         let config: Config = EXAMPLE.parse().expect("example is valid");
-        assert_eq!(
-            config.alerter.health_collector_url,
-            "http://health-collector:8080"
-        );
-    }
-
-    #[test]
-    fn health_collector_url_can_be_set() {
-        let text = EXAMPLE.replace(
-            "ntfy_url = \"http://ntfy\"\n",
-            "ntfy_url = \"http://ntfy\"\nhealth_collector_url = \"http://other:9000\"\n",
-        );
-        let config: Config = text.parse().expect("config is valid");
-        assert_eq!(config.alerter.health_collector_url, "http://other:9000");
+        assert!(!EXAMPLE.contains("[ble_collector]"));
+        assert_eq!(config.warnings(), Vec::<String>::new());
     }
 
     #[test]
     fn example_has_a_weather_location() {
         let config: Config = EXAMPLE.parse().expect("example is valid");
         let weather = config.weather_collector.expect("section is present");
-        assert_eq!(weather.http_listen.port(), 8080);
         assert_eq!(weather.latitude, 48.8566);
         assert_eq!(weather.longitude, 2.3522);
     }
@@ -266,7 +305,6 @@ mod tests {
     fn example_has_a_health_collector_with_the_default_token_file() {
         let config: Config = EXAMPLE.parse().expect("example is valid");
         let health = config.health_collector.expect("section is present");
-        assert_eq!(health.http_listen.port(), 8080);
         assert_eq!(health.token_file, Path::new("/tokens/garmin_tokens.json"));
     }
 
@@ -315,20 +353,36 @@ mod tests {
         assert!(matches!(text.parse::<Config>(), Err(ConfigError::Parse(_))));
     }
 
-    #[test]
-    fn state_file_defaults_to_the_data_volume() {
-        let config: Config = EXAMPLE.parse().expect("example is valid");
-        assert_eq!(config.alerter.state_file, Path::new("/data/alerts.json"));
+    fn with_state_file(path: &str) -> Config {
+        let text = EXAMPLE.replace(
+            "ntfy_url = \"http://ntfy\"\n",
+            &format!("ntfy_url = \"http://ntfy\"\nstate_file = \"{path}\"\n"),
+        );
+        text.parse().expect("config is valid")
     }
 
     #[test]
-    fn state_file_can_be_set() {
-        let text = EXAMPLE.replace(
-            "ntfy_url = \"http://ntfy\"\n",
-            "ntfy_url = \"http://ntfy\"\nstate_file = \"/var/alerts.json\"\n",
+    fn state_path_defaults_to_the_alerter_volume() {
+        let config: Config = EXAMPLE.parse().expect("example is valid");
+        assert_eq!(
+            config.alerter.state_path(),
+            Path::new("/alerter/alerts.json")
         );
-        let config: Config = text.parse().expect("config is valid");
-        assert_eq!(config.alerter.state_file, Path::new("/var/alerts.json"));
+    }
+
+    #[test]
+    fn a_state_file_under_data_moves_to_the_alerter_volume() {
+        let config = with_state_file("/data/x/a.json");
+        assert_eq!(config.alerter.state_path(), Path::new("/alerter/x/a.json"));
+        assert_eq!(
+            config.warnings(),
+            ["[alerter] state_file /data/x/a.json is now /alerter/x/a.json"]
+        );
+        for path in ["/var/a.json", "/database/a.json"] {
+            let config = with_state_file(path);
+            assert_eq!(config.alerter.state_path(), Path::new(path));
+            assert_eq!(config.warnings(), Vec::<String>::new());
+        }
     }
 
     #[test]
@@ -436,7 +490,7 @@ mod tests {
             example_without("data_dir = \"/data\"\n"),
             example_without("[mqtt]\nhost = \"mosquitto\"\nport = 1883\n"),
             example_without(
-                "[alerter]\n# The ntfy topic is a secret: set NTFY_TOPIC in .env.\nhttp_listen = \"0.0.0.0:8080\"\nntfy_url = \"http://ntfy\"\n\n",
+                "[alerter]\n# The ntfy topic is a secret: set NTFY_TOPIC in .env.\nntfy_url = \"http://ntfy\"\n\n",
             ),
         ] {
             assert!(matches!(text.parse::<Config>(), Err(ConfigError::Parse(_))));

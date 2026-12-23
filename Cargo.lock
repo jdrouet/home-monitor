@@ -474,12 +474,9 @@ name = "ble-collector"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "bluez",
  "config",
  "mqtt",
- "tokio",
- "tracing-subscriber",
  "use-cases",
 ]
 
@@ -1796,7 +1793,6 @@ dependencies = [
  "rpassword",
  "state-file",
  "tokio",
- "tracing-subscriber",
  "use-cases",
 ]
 
@@ -1811,6 +1807,24 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "home-monitor"
+version = "0.1.0"
+dependencies = [
+ "alerter",
+ "anyhow",
+ "ble-collector",
+ "config",
+ "dashboard",
+ "health-collector",
+ "store",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "weather-collector",
+]
 
 [[package]]
 name = "http"
@@ -3262,7 +3276,6 @@ dependencies = [
  "storage",
  "tokio",
  "tower",
- "tracing-subscriber",
  "use-cases",
 ]
 
@@ -3815,13 +3828,10 @@ name = "weather-collector"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "config",
  "domain",
  "mqtt",
  "open-meteo",
- "tokio",
- "tracing-subscriber",
  "use-cases",
 ]
 

@@ -6,13 +6,10 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-axum.workspace = true
 config.workspace = true
 domain.workspace = true
 mqtt.workspace = true
 open-meteo.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt"] }
-tracing-subscriber.workspace = true
 use-cases.workspace = true
 
 [lints]
