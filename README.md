@@ -415,8 +415,10 @@ Use this for an install that runs `home-monitor`, `mosquitto` and `ntfy`. The
 new version has no broker. `config.toml` needs no edit, and `data/` stays in
 place.
 
-Follow these steps instead of the one-line command in [Update](#update).
-<!-- ONE-LINER -->
+Follow these steps instead of the one-line command in [Update](#update). That
+command also removes Mosquitto and keeps your history, but it does not check
+the broker first: a reading still queued there stays in `data/mosquitto`, where
+the new version does not read it.
 
 Keep this page open on GitHub: the steps are not in your old checkout. If you
 already ran `git pull`, first run `git checkout <previous commit>`;
