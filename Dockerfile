@@ -15,28 +15,8 @@ FROM chef AS builder
 COPY --from=planner /src/recipe.json recipe.json
 RUN cargo chef cook --release --locked --recipe-path recipe.json
 COPY . .
-RUN cargo build --release --locked --bin ble-collector --bin store --bin dashboard --bin alerter --bin weather-collector --bin health-collector
+RUN cargo build --release --locked --bin home-monitor
 
-FROM alpine:3 AS ble-collector
-COPY --from=builder /src/target/release/ble-collector /usr/local/bin/app
-ENTRYPOINT ["/usr/local/bin/app"]
-
-FROM alpine:3 AS store
-COPY --from=builder /src/target/release/store /usr/local/bin/app
-ENTRYPOINT ["/usr/local/bin/app"]
-
-FROM alpine:3 AS dashboard
-COPY --from=builder /src/target/release/dashboard /usr/local/bin/app
-ENTRYPOINT ["/usr/local/bin/app"]
-
-FROM alpine:3 AS alerter
-COPY --from=builder /src/target/release/alerter /usr/local/bin/app
-ENTRYPOINT ["/usr/local/bin/app"]
-
-FROM alpine:3 AS weather-collector
-COPY --from=builder /src/target/release/weather-collector /usr/local/bin/app
-ENTRYPOINT ["/usr/local/bin/app"]
-
-FROM alpine:3 AS health-collector
-COPY --from=builder /src/target/release/health-collector /usr/local/bin/app
-ENTRYPOINT ["/usr/local/bin/app"]
+FROM alpine:3
+COPY --from=builder /src/target/release/home-monitor /usr/local/bin/home-monitor
+ENTRYPOINT ["/usr/local/bin/home-monitor"]

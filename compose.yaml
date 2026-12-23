@@ -1,15 +1,3 @@
-x-service: &service
-  restart: unless-stopped
-  volumes:
-    - ./config.toml:/etc/home-monitor/config.toml:ro
-  environment:
-    HOME_MONITOR_CONFIG: /etc/home-monitor/config.toml
-  healthcheck:
-    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
-    interval: 10s
-    timeout: 3s
-    retries: 3
-
 services:
   mosquitto:
     image: eclipse-mosquitto:2
@@ -23,37 +11,32 @@ services:
       timeout: 5s
       retries: 3
 
-  ble-collector:
-    <<: *service
-    image: ghcr.io/jdrouet/home-monitor-ble-collector:latest
+  home-monitor:
+    image: ghcr.io/jdrouet/home-monitor:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
     volumes:
       - ./config.toml:/etc/home-monitor/config.toml:ro
       - /run/dbus:/run/dbus
+      - ./data/store:/data
+      - ./data/alerter:/alerter
+      - ./data/garmin-tokens:/tokens
+      - ./data/garmin-archive:/archive
+    env_file: .env
     environment:
       HOME_MONITOR_CONFIG: /etc/home-monitor/config.toml
       DBUS_SYSTEM_BUS_ADDRESS: unix:path=/run/dbus/system_bus_socket
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
     depends_on:
       mosquitto:
         condition: service_healthy
-
-  store:
-    <<: *service
-    image: ghcr.io/jdrouet/home-monitor-store:latest
-    volumes:
-      - ./config.toml:/etc/home-monitor/config.toml:ro
-      - ./data/store:/data
-    depends_on:
-      mosquitto:
-        condition: service_healthy
-
-  dashboard:
-    <<: *service
-    image: ghcr.io/jdrouet/home-monitor-dashboard:latest
-    ports:
-      - "8080:8080"
-    depends_on:
-      store:
-        condition: service_healthy
+      ntfy:
+        condition: service_started
 
   ntfy:
     image: binwiederhier/ntfy:v2
@@ -66,34 +49,3 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
-
-  alerter:
-    <<: *service
-    image: ghcr.io/jdrouet/home-monitor-alerter:latest
-    volumes:
-      - ./config.toml:/etc/home-monitor/config.toml:ro
-      - ./data/alerter:/data
-    env_file: .env
-    depends_on:
-      mosquitto:
-        condition: service_healthy
-      ntfy:
-        condition: service_healthy
-
-  weather-collector:
-    <<: *service
-    image: ghcr.io/jdrouet/home-monitor-weather-collector:latest
-    depends_on:
-      mosquitto:
-        condition: service_healthy
-
-  health-collector:
-    <<: *service
-    image: ghcr.io/jdrouet/home-monitor-health-collector:latest
-    volumes:
-      - ./config.toml:/etc/home-monitor/config.toml:ro
-      - ./data/garmin-tokens:/tokens
-      - ./data/garmin-archive:/archive
-    depends_on:
-      mosquitto:
-        condition: service_healthy
