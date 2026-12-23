@@ -1,6 +1,6 @@
 # ADR-0022: Garmin health collection
 
-Status: accepted (backfill consequence amended by ADR-0023; session outcomes and repair of missed days amended by ADR-0024; request pacing amended by ADR-0025; give-up notification of daily pulls added by ADR-0027; startup pull, login command and missing section amended by ADR-0028)
+Status: accepted (backfill consequence amended by ADR-0023; session outcomes and repair of missed days amended by ADR-0024; request pacing amended by ADR-0025; give-up notification of daily pulls added by ADR-0027; startup pull, login command and missing section amended by ADR-0028; `/series` calls made in process, ADR-0028)
 
 ## Context
 Issue #12 needs daily sleep, resting heart rate, steps and Body Battery from

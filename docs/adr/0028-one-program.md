@@ -1,6 +1,6 @@
 # ADR-0028: One program and one image
 
-Status: accepted
+Status: accepted (internal HTTP replaced by in-process reads for #53)
 
 ## Context
 Issue #52 asks for less memory and disk on the Pi, one image to pull and one
@@ -11,11 +11,15 @@ service. Existing `config.toml` files must keep working unedited.
 - One binary, `home-monitor`, runs the former services as parts of one process,
   from one image and one Compose service. The service crates are libraries.
   `home-monitor health-collector login` replaces the old login command.
-- Parts still talk through Mosquitto and, inside the process, loopback HTTP.
-  #53 will replace those HTTP calls and amend this ADR.
+- Measurements still go through Mosquitto. The dashboard reads the store, the
+  alerts and the import status through ports in `use-cases`, and the alerter
+  reads the import status the same way. `home-monitor` wires the adapters.
+- Each of these reads runs in its own task with a 5 s limit. On a failure, a
+  panic or no answer, the page shows its "unavailable" state and the alerter
+  skips that poll. The alerts count as unavailable until the alerter has loaded
+  its state.
 - The parts run on one `LocalSet`, because the alerter's state is not `Send`.
-- The store, alerter and health-collector listen on loopback ports chosen by
-  the kernel. Only the dashboard's `http_listen` is configured.
+- Only the dashboard listens, on its `http_listen`.
 - The old internal `http_listen` and URL settings are accepted, ignored and
   logged with one warning each.
 - The alerter's folder is mounted at `/alerter`, because `store` owns `/data`.
@@ -43,6 +47,7 @@ service. Existing `config.toml` files must keep working unedited.
   `/healthz`.
 - D-Bus or bluetoothd lost without an adapter-removed signal does not end
   `ble-collector`, as before.
+- A blocking read that has started runs to its end after the page gave up.
 - The Garmin login stops every part.
 - Updating from six containers needs `--remove-orphans`.
 
@@ -53,5 +58,7 @@ service. Existing `config.toml` files must keep working unedited.
   rewrite ADR-0005.
 - A bare binary under OpenRC or systemd: Compose stays.
 - README steps to edit the internal ports by hand: the file would probably need
-  editing again for #53.
+  editing.
+- Loopback HTTP for the reads: extra ports and encoding.
+- A Unix socket for the reads: it still encodes data that stays in one process.
 - A supervisor that keeps a failed part down while the others run.
