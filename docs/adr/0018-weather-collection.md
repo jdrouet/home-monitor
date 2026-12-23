@@ -1,6 +1,7 @@
 # ADR-0018: Outdoor weather collection
 
-Status: accepted (dashboard data sources amended by ADR-0021)
+Status: accepted (dashboard data sources amended by ADR-0021; missing section
+and `http_listen` amended by ADR-0028)
 
 ## Context
 Issue #4 needs outdoor temperature, humidity and today's forecast on the

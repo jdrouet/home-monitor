@@ -1,0 +1,49 @@
+[mqtt]
+host = "mosquitto"
+port = 1883
+
+[ble_collector]
+http_listen = "0.0.0.0:8080"
+
+[store]
+http_listen = "0.0.0.0:8080"
+data_dir = "/data"
+
+[dashboard]
+http_listen = "0.0.0.0:8080"
+store_url = "http://store:8080"
+
+[alerter]
+# The ntfy topic is a secret: set NTFY_TOPIC in .env.
+http_listen = "0.0.0.0:8080"
+ntfy_url = "http://ntfy"
+
+[weather_collector]
+http_listen = "0.0.0.0:8080"
+# Outdoor weather location (Open-Meteo), in decimal degrees.
+latitude = 48.8566
+longitude = 2.3522
+
+[health_collector]
+# Garmin tokens come from `health-collector login`.
+http_listen = "0.0.0.0:8080"
+# archive_dir = "/archive/garmin"
+
+# Thermometers are matched by Bluetooth MAC address.
+[[thermometers]]
+mac = "A4:C1:38:1C:02:76" # ATC_1C0276
+room = "bedroom"
+min_temperature = 18.0
+max_temperature = 20.0
+
+[[thermometers]]
+mac = "A4:C1:38:E1:6F:B2" # ATC_E16FB2
+room = "office"
+min_temperature = 19.0
+max_temperature = 22.0
+
+[[thermometers]]
+mac = "A4:C1:38:45:51:3E" # ATC_45513E
+room = "living room"
+min_temperature = 19.0
+max_temperature = 22.0

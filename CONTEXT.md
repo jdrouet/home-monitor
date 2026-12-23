@@ -35,8 +35,8 @@ shows a dashboard; sends alerts.
 
 ## Configuration
 
-One hand-edited `config.toml`, shared by all services: sensor MAC to room or
-plant, rules, provider settings. Unknown sensors are logged and stored under
+One hand-edited `config.toml`, read by the `home-monitor` program: sensor MAC to
+room or plant, rules, provider settings. Unknown sensors are logged and stored under
 their MAC.
 
 Timestamps are stored in UTC and displayed in `Europe/Paris`. The weather

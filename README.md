@@ -5,19 +5,20 @@ room on a dashboard and charts past temperature and humidity per room, and sends
 reporting or a room gets too hot or too cold. It also shows the outdoor weather and today's forecast from
 Open-Meteo ([ADR-0018](docs/adr/0018-weather-collection.md)). It can also pull
 daily sleep, resting heart rate, steps and Body Battery from Garmin Connect
-([ADR-0022](docs/adr/0022-health-collection.md)). It runs as eight
-containers: Mosquitto, ntfy, `ble-collector`, `store`, `dashboard`, `alerter`,
-`weather-collector` and `health-collector`. The host needs BlueZ and D-Bus, because
-`ble-collector` talks to the Bluetooth adapter through them.
+([ADR-0022](docs/adr/0022-health-collection.md)). It runs as three containers:
+Mosquitto, ntfy and `home-monitor`. `home-monitor` is one program made of parts:
+`ble-collector`, `store`, `dashboard`, `alerter`, `weather-collector` and
+`health-collector` ([ADR-0028](docs/adr/0028-one-program.md)). The host needs
+BlueZ and D-Bus, because `ble-collector` talks to the Bluetooth adapter through
+them.
 
 ## Images
 
-CI publishes `ghcr.io/jdrouet/home-monitor-ble-collector`,
-`-store`, `-dashboard`, `-alerter`, `-weather-collector` and `-health-collector` for `linux/amd64` and `linux/arm64`. Tags are
-`latest` (head of main) and `sha-<7-char commit>`. See
+CI publishes one image, `ghcr.io/jdrouet/home-monitor`, for `linux/amd64` and
+`linux/arm64`. Tags are `latest` (head of main) and `sha-<7-char commit>`. See
 [ADR-0016](docs/adr/0016-multi-arch-images.md).
 
-The packages must be public, or the host must run `docker login ghcr.io` with a
+The package must be public, or the host must run `docker login ghcr.io` with a
 personal access token that has `read:packages`.
 
 ## Raspberry Pi setup (Alpine, 64-bit)
@@ -50,13 +51,13 @@ docker compose up -d
 All state lives in folders under `data/`, next to `compose.yaml`, bind-mounted
 into the containers (Docker creates any missing folder at startup):
 
-| Folder | Service | Contents |
+| Folder | Used by | Contents |
 |---|---|---|
-| `data/mosquitto` | mosquitto | broker persistence |
-| `data/store` | store | readings: write-ahead log and Parquet day files |
-| `data/alerter` | alerter | sent alerts and their history |
-| `data/garmin-tokens` | health-collector | Garmin tokens and import cursors |
-| `data/garmin-archive` | health-collector | Garmin's original files |
+| `data/mosquitto` | the `mosquitto` container | broker persistence |
+| `data/store` | `store` | readings: write-ahead log and Parquet day files |
+| `data/alerter` | `alerter` | sent alerts and their history |
+| `data/garmin-tokens` | `health-collector` | Garmin tokens and import cursors |
+| `data/garmin-archive` | `health-collector` | Garmin's original files |
 
 `data/garmin-tokens` holds secrets. `health-collector` sets it to 0700 and the
 token file to 0600 whenever it reads or writes them; creating it with
@@ -65,8 +66,13 @@ token file to 0600 whenever it reads or writes them; creating it with
 
 Containers use `restart: unless-stopped`, and Docker starts after BlueZ at boot,
 so the services come back after a reboot. After a cold reboot, check
-`docker compose ps` and that `docker compose logs ble-collector` shows the first
-packets. `bluetooth` pulls in `dbus`, which `ble-collector` needs.
+`docker compose ps` and that `docker compose logs --since 10m home-monitor` shows
+`first packet from sensor` and no `Error:` line. `bluetooth` pulls in `dbus`, which `ble-collector` needs.
+
+If one part fails, the whole program exits, the log names the part
+(`Error: <part>: ...`), and Docker restarts the container. A missing Bluetooth
+adapter or `NTFY_TOPIC` therefore keeps the dashboard down too. While the
+program restarts more than once an hour, it sends no new offline alert.
 
 ## Alerts
 
@@ -81,17 +87,15 @@ It also warns when a room stays outside its temperature range for 15 minutes,
 repeats the warning every 12 hours, and says when the room is back in range. Set
 the range per room with `min_temperature` and `max_temperature` (°C) in its
 `[[thermometers]]` entry in `config.toml`; a room without them is not checked.
-`alerter` keeps the alerts it has sent in `/data/alerts.json`, which is
-`data/alerter/alerts.json` on the host (`[alerter] state_file` changes the path), so a restart
-does not repeat them. See
+`alerter` keeps the alerts it has sent in `/alerter/alerts.json`, which is
+`data/alerter/alerts.json` on the host (`[alerter] state_file` changes the
+path), so a restart does not repeat them. See
 [ADR-0019](docs/adr/0019-temperature-alerts-and-alert-state.md).
 
 The dashboard's Alerts page lists the active alerts and those resolved in the
-last 30 days. `alerter` keeps that history in the same state file and serves it
-on its `http_listen` port; the dashboard reads it from `[dashboard] alerter_url`
-(default `http://alerter:8080`). Update every image before setting
-`alerter_url`: older images reject the key. The overview lists the active
-alerts first and still shows the rooms when the alerter is down. See
+last 30 days. `alerter` keeps that history in the same state file. The overview
+lists the active alerts first and still shows the rooms when alerts are
+unavailable. See
 [ADR-0021](docs/adr/0021-alert-history-and-alerts-page.md).
 
 ## Backup
@@ -110,23 +114,38 @@ stopped. The backup contains the Garmin tokens: keep it private.
 
 ## Update
 
+If your install still runs one container per part, or keeps its state in named
+volumes, follow [Switching from six containers](#switching-from-six-containers)
+instead.
+
 ```sh
-docker compose pull && docker compose up -d
+git pull && docker compose pull && docker compose up -d --remove-orphans
 ```
 
-Run `git pull` first if `compose.yaml` changed. If `config.example.toml` gained
-new sections, copy them into your `config.toml`.
+If `config.example.toml` gained new sections or keys, update first, then copy
+them into your `config.toml` and run
+`docker compose up -d --force-recreate home-monitor`. Older images reject keys
+they do not know.
 
 ### Moving an existing install from named volumes to `data/`
 
 Installs from before the `data/` folders keep their state in Docker named
 volumes. Move it once, as root, with the services stopped. The volume names
 carry the compose project prefix, usually `home-monitor_`; check them with
-`docker volume ls` and skip a volume you do not have.
+`docker volume ls` and skip a volume you do not have. The target folders must not
+exist yet, except `data/` itself.
 
 ```sh
-docker compose down
+git rev-parse HEAD   # note it for a rollback
 git pull
+docker compose pull
+```
+
+If `docker compose pull` fails, stop: the old containers still run. See
+[Images](#images). Otherwise continue:
+
+```sh
+docker compose down --remove-orphans
 V=/var/lib/docker/volumes/home-monitor
 mkdir -p data
 cp -a "${V}_mosquitto-data/_data" data/mosquitto
@@ -138,47 +157,52 @@ chmod 0700 data/garmin-tokens
 docker compose up -d
 ```
 
-Check that the dashboard shows the history and that `health-collector` pulls
-without asking for a login, then remove the old volumes with
+Check that the dashboard shows the history, and that about a minute after the
+start `docker compose logs home-monitor` shows no Garmin login error. Then
+remove the old volumes with
 `docker volume rm home-monitor_mosquitto-data home-monitor_store-data home-monitor_alerter-data home-monitor_garmin-tokens home-monitor_garmin-archive`.
+If you came from six containers, also remove their images (step 7 of
+[Switching from six containers](#switching-from-six-containers)).
 
 ### Adding the weather collector to an existing install
 
-Older images reject the `[weather_collector]` section and cannot decode weather
-batches, so update in stages:
+Without a `[weather_collector]` section the program skips the weather and says
+so in the log. To add it:
 
-1. Run `docker compose pull && docker compose up -d`. `weather-collector`
-   restarts until it is configured.
+1. [Update](#update).
 2. Add `[weather_collector]` from `config.example.toml` to `config.toml`, with
    your latitude and longitude.
-3. Run `docker compose up -d --force-recreate` (or restart the services).
+3. Run `docker compose up -d --force-recreate home-monitor`.
 
 ### Adding the health collector to an existing install
 
 `health-collector` reads your Garmin Connect data through an unofficial API.
 Garmin's terms forbid unauthorized third-party access and Garmin blocks
-clients, so logins and pulls can stop working without notice. Older images
-reject the `[health_collector]` section and cannot decode health batches, so
-update in stages:
+clients, so logins and pulls can stop working without notice. Without a
+`[health_collector]` section the program skips it and says so in the log. To add
+it:
 
-1. Run `git pull`, then `docker compose pull && docker compose up -d`. This
-   adds the `data/garmin-tokens` folder. `health-collector` restarts until it is
-   configured.
+1. [Update](#update).
 2. Add `[health_collector]` from `config.example.toml` to `config.toml`.
-3. Stop the collector so nothing else touches the tokens, then log in once:
+3. Stop the program so nothing else touches the tokens, then log in once:
 
    ```sh
-   docker compose stop health-collector
-   docker compose run --rm health-collector login
-   docker compose up -d --force-recreate health-collector
+   docker compose stop home-monitor
+   docker compose run --rm home-monitor health-collector login
+   docker compose up -d --force-recreate home-monitor
    ```
+
+   This stops every part until the last command: the dashboard is down and
+   readings sent in that time are missed. Run the last command even if the login
+   fails: it restarts the sensors, the dashboard and the alerts. The first Garmin pull starts 60 s
+   after the program starts.
 
    The login asks for your Garmin email, password and, if enabled, the MFA
    code. Run it in a terminal, once. Never script it or repeat it after a
    failure: repeated logins can lock the account for 48 hours. If Garmin
    answers 403, 427 or 429, wait before trying again.
 4. When Garmin refuses the session, or there is no token file, the
-   collector stays up and `alerter` sends one ntfy notification, "Garmin login
+   program keeps running and `alerter` sends one ntfy notification, "Garmin login
    expired", with the three commands of step 3. The refresh token has expired
    or was revoked: repeat step 3. The alerter repeats the notification every
    12 hours while the login is broken and sends "Garmin login works again"
@@ -210,60 +234,87 @@ update in stages:
    that import is skipped until you remove it. Without the `/archive` mount the
    archive stops and logs; nothing is written to the container.
 
-To add the archive to an existing install, run `git pull` first (it adds the
-`data/garmin-archive` mount), then
-`docker compose pull health-collector && docker compose up -d health-collector`.
-Only `health-collector` changes and it publishes no new metrics. Set
-`archive_dir` in `config.toml` only after the new image runs: older images
-reject the key.
-
-When you update an install that already collects health data, update the
-consumers first: run `docker compose pull`, then
-`docker compose up -d store alerter dashboard`, then
-`docker compose up -d health-collector`. An older `store` rejects the session
-status the collector now publishes. Once the alerter has saved a Garmin login
-alert, an older alerter cannot read its state file and starts fresh, so
-rolling it back can resend first notifications, and an older dashboard shows
-"Alerts unavailable".
-
 ### Garmin import status
 
 The dashboard's Imports page shows, for each Garmin job (daily pull, missed
 days, one-year import, workout archive, daily archive), what its last attempt
 did, how far it got and, when it failed, why and when it tries again. The
-health collector serves this from memory on its `http_listen` port, so after a
-restart a job reads "Not run yet" until the next pull reaches it. When a job
-gives up, `alerter` sends one ntfy notification naming the job and the time of
-the next try; a daily pull refused for its login is left to the login alert.
+health collector keeps this in memory, so after a restart a job reads "Not run
+yet" until the next pull reaches it. When a job gives up, `alerter` sends one
+ntfy notification naming the job and the time of the next try; a daily pull
+refused for its login is left to the login alert.
 A job that fails because Garmin did not answer, or answered badly, retries after
 5, 15 and 60 minutes before it gives up and notifies; throttling, login and disk
 problems wait for the next daily pull. A health day skipped on such an error can
 stay missing.
-The notification can be lost if the collector restarts or the alerter cannot
-reach it for more than a minute around the give-up
+The notification can be lost if the program restarts, or the alerter cannot get
+the status for more than a minute, around the give-up
 ([ADR-0027](docs/adr/0027-garmin-import-status.md)).
-
-Both `[dashboard] health_collector_url` and `[alerter] health_collector_url`
-are optional and default to `http://health-collector:8080`. Update every image
-first (`docker compose pull`, then `docker compose up -d`), and set either key
-only after the new images run: older images reject it. To roll back an image,
-remove the keys first.
 
 ### Adding temperature ranges to an existing install
 
-Older images reject the `min_temperature` and `max_temperature` keys, so update
-in stages:
-
-1. Run `git pull`, then `docker compose pull && docker compose up -d`. This
-   adds the `data/alerter` folder.
+1. [Update](#update).
 2. Add the range keys from `config.example.toml` to the `[[thermometers]]`
    entries in `config.toml`.
-3. Run `docker compose up -d --force-recreate` (or restart the services).
+3. Run `docker compose up -d --force-recreate home-monitor`.
 
-To roll back to an older image, remove the range keys first.
+To roll back to an image without ranges, remove the range keys first.
+
+## Switching from six containers
+
+Earlier installs ran one container per part. `config.toml` needs no edit, and
+the data folders under `data/` stay in place. If your install still keeps its
+state in named volumes, follow
+[Moving an existing install](#moving-an-existing-install-from-named-volumes-to-data)
+instead.
+
+1. Note the figures you want to compare, and the current commit for a rollback:
+
+   ```sh
+   docker stats --no-stream
+   docker image ls
+   git rev-parse HEAD
+   ```
+
+2. Run `git pull`.
+3. Run `docker compose pull`. If it fails, stop here: the old containers still
+   run. See [Images](#images).
+4. Run `docker compose down --remove-orphans`.
+5. Run `docker compose up -d`.
+6. Run `docker compose ps`. It shows only `home-monitor`, `mosquitto` and
+   `ntfy`.
+7. Remove the six old images:
+
+   ```sh
+   docker image rm ghcr.io/jdrouet/home-monitor-ble-collector ghcr.io/jdrouet/home-monitor-store ghcr.io/jdrouet/home-monitor-dashboard ghcr.io/jdrouet/home-monitor-alerter ghcr.io/jdrouet/home-monitor-weather-collector ghcr.io/jdrouet/home-monitor-health-collector
+   ```
+
+8. Optional: `docker image prune` removes every untagged image on the host,
+   including images of other projects.
+
+The program no longer uses the address settings of the old parts and logs one
+warning for each one it finds (`[store] http_listen is ignored`, for example).
+`[dashboard] http_listen` still applies. Delete the ignored lines once you no
+longer intend to roll back.
+
+To roll back, run these commands with the commit noted in step 1. The old
+version needs the old address settings in `config.toml`.
+
+```sh
+git checkout <commit>
+docker compose down --remove-orphans
+docker compose up -d
+```
+
+To return to the new version, run `git checkout main`, then follow the switch
+steps again.
 
 ## Build locally
 
 ```sh
 docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
+
+Outside Docker, the `home-monitor` binary reads the file named by
+`HOME_MONITOR_CONFIG` (default `config.toml`). It needs D-Bus, an MQTT broker
+and writable data folders.

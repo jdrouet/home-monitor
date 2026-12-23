@@ -3,9 +3,9 @@ use domain::LoginEvent;
 use crate::Notification;
 
 const LOGIN_COMMANDS: &str = "Health data is no longer collected. On the Pi, run:\n\
-docker compose stop health-collector\n\
-docker compose run --rm health-collector login\n\
-docker compose up -d --force-recreate health-collector";
+docker compose stop home-monitor\n\
+docker compose run --rm home-monitor health-collector login\n\
+docker compose up -d --force-recreate home-monitor";
 
 pub(crate) fn login_notification(event: LoginEvent) -> Notification {
     let (title, message) = match event {
@@ -36,16 +36,11 @@ mod tests {
         ] {
             let notification = login_notification(event);
             assert_eq!(notification.title, title);
-            assert!(
-                notification
-                    .message
-                    .ends_with("docker compose run --rm health-collector login\ndocker compose up -d --force-recreate health-collector")
-            );
-            assert!(
-                notification
-                    .message
-                    .contains("docker compose stop health-collector\n")
-            );
+            assert!(notification.message.ends_with(
+                "docker compose stop home-monitor\n\
+                     docker compose run --rm home-monitor health-collector login\n\
+                     docker compose up -d --force-recreate home-monitor"
+            ));
         }
     }
 

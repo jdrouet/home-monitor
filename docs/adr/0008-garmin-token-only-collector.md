@@ -1,6 +1,7 @@
 # ADR-0008: Garmin collector never logs in by itself
 
-Status: accepted (amended by ADR-0022, ADR-0023, ADR-0024 and ADR-0025)
+Status: accepted (amended by ADR-0022, ADR-0023, ADR-0024 and ADR-0025; login
+command amended by ADR-0028)
 
 ## Context
 Garmin Connect has no personal API. The unofficial SSO login is fragile and

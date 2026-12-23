@@ -16,8 +16,10 @@ paris-clock.workspace = true
 rpassword = "7"
 state-file.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
-tracing-subscriber.workspace = true
 use-cases.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [lints]
 workspace = true

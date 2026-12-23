@@ -1,13 +1,3 @@
 services:
-  ble-collector:
-    build: { context: ., target: ble-collector }
-  store:
-    build: { context: ., target: store }
-  dashboard:
-    build: { context: ., target: dashboard }
-  alerter:
-    build: { context: ., target: alerter }
-  weather-collector:
-    build: { context: ., target: weather-collector }
-  health-collector:
-    build: { context: ., target: health-collector }
+  home-monitor:
+    build: .

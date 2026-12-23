@@ -1,22 +1,12 @@
-mod command;
-mod import_view;
-mod prompt;
-mod schedule;
-
 use std::convert::Infallible;
-use std::env;
-use std::io::{self, BufRead, Write};
+use std::time::Duration;
 
-use anyhow::{Context, anyhow};
-use command::Command;
+use anyhow::anyhow;
 use config::{HealthCollectorConfig, MqttConfig};
 use domain::{GARMIN, ImportAttempt, ImportJob, ImportStatus, SourceId, Timestamp};
 use garmin_connect::{GarminConnect, TokenFile};
-use import_view::ImportView;
 use mqtt::MqttPublisher;
 use paris_clock::paris_date;
-use prompt::prompt_line;
-use schedule::{completed_day_stamp, next_pull, pull_days, wait_until};
 use state_file::{ActivityCursorFile, ArchiveDir, BackfillFile};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -26,61 +16,22 @@ use use_cases::{
     HealthImport, ImportCursors, Publisher, PullWindow, RawArchive, collect_health, report_session,
 };
 
+use crate::import_view::{self, ImportView};
+use crate::schedule::{completed_day_stamp, next_pull, pull_days, wait_until};
+
 const CLIENT_ID: &str = "health-collector";
-const USAGE: &str = "usage: health-collector [login]";
 const GAP_FILE: &str = "garmin_gap.json";
 const BACKFILL_FILE: &str = "garmin_backfill.json";
 const ACTIVITIES_FILE: &str = "garmin_activities.json";
 const ARCHIVE_FILE: &str = "garmin_archive.json";
+// A fast restart loop must not reach Garmin.
+const FIRST_PULL_DELAY: Duration = Duration::from_secs(60);
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
-    let command = Command::parse(env::args().skip(1)).ok_or_else(|| anyhow!(USAGE))?;
-    let config = config::load()?;
-    let health = config
-        .health_collector
-        .as_ref()
-        .context("config has no [health_collector] section")?;
-    dispatch(command, &config.mqtt, health).await
-}
-
-async fn dispatch(
-    command: Command,
-    mqtt: &MqttConfig,
-    health: &HealthCollectorConfig,
-) -> anyhow::Result<()> {
-    match command {
-        Command::Login => login(health).await,
-        Command::Collect => collect(mqtt, health).await,
-    }
-}
-
-async fn login(health: &HealthCollectorConfig) -> anyhow::Result<()> {
-    let garmin = GarminConnect::new(TokenFile::new(health.token_file.clone()))?;
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout();
-    let (email, password) = read_credentials(&mut input, &mut output)?;
-    garmin
-        .login(&email, &password, || {
-            prompt_line(&mut input, &mut output, "MFA code")
-        })
-        .await?;
-    println!("Logged in; the tokens are saved.");
-    Ok(())
-}
-
-fn read_credentials(
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-) -> io::Result<(String, String)> {
-    let email = prompt_line(input, output, "Garmin email")?;
-    let password = rpassword::prompt_password("Garmin password: ")?;
-    Ok((email, password))
-}
-
-async fn collect(mqtt: &MqttConfig, health: &HealthCollectorConfig) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(health.http_listen).await?;
+pub async fn run(
+    mqtt: MqttConfig,
+    health: HealthCollectorConfig,
+    listener: TcpListener,
+) -> anyhow::Result<Infallible> {
     let provider = GarminConnect::new(TokenFile::new(health.token_file.clone()))?;
     let publisher = MqttPublisher::connect(&mqtt.host, mqtt.port, CLIENT_ID);
     let cursor_file = |name: &str| BackfillFile::new(health.token_file.with_file_name(name));
@@ -132,7 +83,7 @@ async fn collect(mqtt: &MqttConfig, health: &HealthCollectorConfig) -> anyhow::R
     }
 }
 
-/// Pulls at startup, then at every daily pull time. The next deadline is
+/// Pulls shortly after startup, then at every daily pull time. The next deadline is
 /// fixed before a pull starts, so a slow pull cannot skip it. A failed pull
 /// is not retried before the next one; the chained jobs retry inside the window.
 async fn pull_forever<
@@ -148,6 +99,7 @@ async fn pull_forever<
     source_id: &SourceId,
     jobs: &watch::Sender<ImportStatus>,
 ) -> Infallible {
+    sleep(FIRST_PULL_DELAY).await;
     loop {
         let next = pull_once(
             provider,
@@ -217,6 +169,8 @@ async fn pull_once<
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::pin::pin;
+    use std::time::Duration;
 
     use chrono::{DateTime, NaiveDate};
     use domain::{
@@ -224,13 +178,14 @@ mod tests {
         SourceId, SourceKind, Timestamp,
     };
     use tokio::sync::watch;
+    use tokio::time::timeout;
     use use_cases::{
         ActivityCursor, ActivityCursorStore, ActivityImport, ActivityRef, ArchiveDays, ArchiveKey,
         ArchiveSource, BackfillCursor, BackfillStore, DailyHealth, DocumentKey, Fetched,
         HealthBackfill, HealthImport, HealthProvider, Publisher, RawArchive,
     };
 
-    use super::pull_once;
+    use super::{pull_forever, pull_once};
 
     /// Garmin is down, and nothing else is reachable.
     struct Down;
@@ -354,18 +309,23 @@ mod tests {
         ends: Timestamp,
     ) -> Timestamp {
         let source_id = SourceId::from("garmin".to_owned());
-        let import = HealthImport {
+        let import = import(&source_id);
+        pull_once(&Down, &Down, &import, &source_id, jobs, started, || ends).await
+    }
+
+    fn import(source_id: &SourceId) -> HealthImport<'_, Down, Down, Down, Down, Down> {
+        HealthImport {
             gap: HealthBackfill {
                 provider: &Down,
                 publisher: &Down,
                 store: &Down,
-                source_id: &source_id,
+                source_id,
             },
             yearly: HealthBackfill {
                 provider: &Down,
                 publisher: &Down,
                 store: &Down,
-                source_id: &source_id,
+                source_id,
             },
             activities: ActivityImport {
                 source: &Down,
@@ -377,8 +337,7 @@ mod tests {
                 archive: &Down,
                 store: &Down,
             },
-        };
-        pull_once(&Down, &Down, &import, &source_id, jobs, started, || ends).await
+        }
     }
 
     fn channel() -> watch::Sender<ImportStatus> {
@@ -387,6 +346,20 @@ mod tests {
 
     fn retry_at(jobs: &watch::Sender<ImportStatus>) -> Option<Timestamp> {
         jobs.borrow().jobs[&ImportJob::DailyPull].retry_at
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_pull_waits_a_minute_after_startup() {
+        let jobs = channel();
+        let source_id = SourceId::from("garmin".to_owned());
+        let import = import(&source_id);
+        let mut pulling = pin!(pull_forever(&Down, &Down, &import, &source_id, &jobs));
+        let early = timeout(Duration::from_secs(59), &mut pulling).await;
+        assert!(early.is_err());
+        assert!(!jobs.borrow().jobs.contains_key(&ImportJob::DailyPull));
+        let later = timeout(Duration::from_secs(2), &mut pulling).await;
+        assert!(later.is_err());
+        assert!(jobs.borrow().jobs.contains_key(&ImportJob::DailyPull));
     }
 
     #[tokio::test]

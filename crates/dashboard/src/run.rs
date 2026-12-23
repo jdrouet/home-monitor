@@ -1,40 +1,31 @@
-mod alerter_client;
-mod alerts_page;
-mod health_days;
-mod health_page;
-mod history_page;
-mod history_params;
-mod import_client;
-mod imports_page;
-mod overview_page;
-mod page;
-mod paris_time;
-#[cfg(test)]
-mod preview;
-mod store_client;
-mod uplot_assets;
-
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use alerter_client::AlerterClient;
+use anyhow::anyhow;
 use axum::Router;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use axum::routing::get;
 use config::Config;
 use domain::{Measurement, SeriesQuery, Thermometer, Timestamp};
-use health_days::health_days;
-use import_client::ImportClient;
-use imports_page::Imports;
 use paris_clock::paris_day_start;
 use reqwest::Url;
-use store_client::{StoreClient, StoreClientError};
 use tokio::net::TcpListener;
 use tracing::error;
 use use_cases::{
     CalendarDay, HEALTH_METRICS, build_alert_summary, build_health, build_history,
     build_import_summary, build_overview, history_query,
+};
+
+use crate::alerter_client::AlerterClient;
+use crate::health_days::health_days;
+use crate::import_client::ImportClient;
+use crate::imports_page::Imports;
+use crate::store_client::{StoreClient, StoreClientError};
+use crate::{
+    alerts_page, health_page, history_page, history_params, imports_page, overview_page,
+    uplot_assets,
 };
 
 const HEALTH_DAYS: usize = 30;
@@ -47,26 +38,38 @@ struct AppState {
     thermometers: Vec<Thermometer>,
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
-    let config = config::load()?;
-    let app = app(&config)?;
-    serve(config.dashboard.http_listen, app).await?;
-    Ok(())
+/// Where the other parts answer.
+pub struct PartAddresses {
+    pub store: SocketAddr,
+    pub alerter: SocketAddr,
+    /// Absent without a `[health_collector]` section.
+    pub health_collector: Option<SocketAddr>,
 }
 
-fn app(config: &Config) -> anyhow::Result<Router> {
-    let store_url = Url::parse(&config.dashboard.store_url)?;
-    let alerter_url = Url::parse(&config.dashboard.alerter_url)?;
-    let imports_url = Url::parse(&config.dashboard.health_collector_url)?.join("imports")?;
+pub async fn run(
+    config: Config,
+    listener: TcpListener,
+    parts: PartAddresses,
+) -> anyhow::Result<Infallible> {
+    let served = axum::serve(listener, app(&config, &parts)?).await;
+    Err(anyhow!("http server ended: {served:?}"))
+}
+
+fn base_url(address: SocketAddr) -> anyhow::Result<Url> {
+    Ok(Url::parse(&format!("http://{address}/"))?)
+}
+
+fn app(config: &Config, parts: &PartAddresses) -> anyhow::Result<Router> {
+    let store_url = base_url(parts.store)?;
+    let alerter_url = base_url(parts.alerter)?;
+    let import_client = match parts.health_collector {
+        Some(address) => Some(ImportClient::new(base_url(address)?.join("imports")?)),
+        None => None,
+    };
     let state = Arc::new(AppState {
         store: StoreClient::new(store_url.join("latest")?, store_url.join("series")?),
         alerter: AlerterClient::new(alerter_url.join("alerts")?),
-        imports: config
-            .health_collector
-            .as_ref()
-            .map(|_| ImportClient::new(imports_url)),
+        imports: import_client,
         thermometers: config.thermometers.clone(),
     });
     Ok(Router::new()
@@ -82,10 +85,6 @@ fn app(config: &Config) -> anyhow::Result<Router> {
             get(uplot_assets::stylesheet),
         )
         .with_state(state))
-}
-
-async fn serve(address: SocketAddr, app: Router) -> std::io::Result<()> {
-    axum::serve(TcpListener::bind(address).await?, app).await
 }
 
 async fn overview(State(state): State<Arc<AppState>>) -> Response {
@@ -201,7 +200,7 @@ mod tests {
     use crate::page::{read, serve};
     use crate::store_client::StoreClient;
 
-    use super::{AppState, alerts, app, health, history, imports, overview};
+    use super::{AppState, PartAddresses, alerts, app, health, history, imports, overview};
 
     /// A state whose store and alerter refuse every connection.
     fn unreachable_state() -> Arc<AppState> {
@@ -219,7 +218,13 @@ mod tests {
     #[test]
     fn the_app_builds_from_the_example_config() {
         let config: Config = EXAMPLE.parse().expect("example is valid");
-        assert!(app(&config).is_ok());
+        let address = "127.0.0.1:1".parse().expect("valid address");
+        let parts = PartAddresses {
+            store: address,
+            alerter: address,
+            health_collector: Some(address),
+        };
+        assert!(app(&config, &parts).is_ok());
     }
 
     #[tokio::test]

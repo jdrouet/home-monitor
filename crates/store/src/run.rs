@@ -1,5 +1,4 @@
-mod router;
-
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,20 +10,15 @@ use tokio::net::TcpListener;
 use tokio::time::{Instant, interval_at};
 use use_cases::MeasurementStore;
 
+use crate::router;
+
 const CLIENT_ID: &str = "store";
 const FLUSH_INTERVAL: Duration = Duration::from_secs(3600);
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
-    run(config::load()?).await
-}
-
-async fn run(config: Config) -> anyhow::Result<()> {
+pub async fn run(config: Config, listener: TcpListener) -> anyhow::Result<Infallible> {
     let store = Arc::new(ParquetStore::open(&config.store.data_dir)?);
     store.flush_due(Timestamp::now()).await?;
     let writer = Arc::clone(&store);
-    let listener = TcpListener::bind(config.store.http_listen).await?;
     tokio::select! {
         served = axum::serve(listener, router::router(Arc::clone(&store))) => {
             Err(anyhow!("http server ended: {served:?}"))

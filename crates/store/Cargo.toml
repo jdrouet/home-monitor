@@ -11,8 +11,7 @@ config.workspace = true
 domain.workspace = true
 mqtt.workspace = true
 storage.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
-tracing-subscriber.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
 use-cases.workspace = true
 
 [dev-dependencies]
