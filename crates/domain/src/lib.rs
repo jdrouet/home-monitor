@@ -1,6 +1,4 @@
 mod alert_kind;
-pub mod alert_report;
-mod alert_report_error;
 mod alert_state;
 pub mod batch;
 mod batch_error;
@@ -37,7 +35,6 @@ mod timestamp;
 pub mod topic;
 
 pub use alert_kind::AlertKind;
-pub use alert_report_error::AlertReportError;
 pub use alert_state::AlertState;
 pub use batch_error::BatchError;
 pub use deviation::Deviation;

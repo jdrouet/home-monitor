@@ -6,6 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::process;
 use std::sync::Arc;
 
+use alerter::AlertView;
 use anyhow::{Context, anyhow};
 use command::Command;
 use config::Config;
@@ -71,11 +72,10 @@ async fn run(config: Config) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("dashboard: cannot listen on {http_listen}"))?;
     let store = loopback("store").await?;
-    let alerter = loopback("alerter").await?;
     let addresses = PartAddresses {
         store: store.address,
-        alerter: alerter.address,
     };
+    let (report, alerts) = watch::channel(None);
     let (jobs, watched) = watch::channel(Default::default());
     let imports = config
         .health_collector
@@ -86,7 +86,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     parts.add("store", store::run(config.clone(), store.listener));
     parts.add(
         "alerter",
-        alerter::run(config.clone(), alerter.listener, imports.clone()),
+        alerter::run(config.clone(), imports.clone(), report),
     );
     parts.add("ble-collector", ble_collector::run(config.clone()));
     match &config.weather_collector {
@@ -105,7 +105,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     }
     parts.add(
         "dashboard",
-        dashboard::run(config, dashboard, addresses, imports),
+        dashboard::run(config, dashboard, addresses, AlertView(alerts), imports),
     );
     Err(parts.first_failure().await)
 }

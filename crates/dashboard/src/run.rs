@@ -8,17 +8,17 @@ use axum::extract::{Query, State};
 use axum::response::Response;
 use axum::routing::get;
 use config::Config;
-use domain::{Measurement, SeriesQuery, Thermometer, Timestamp};
+use domain::{AlertState, Measurement, SeriesQuery, Thermometer, Timestamp};
 use paris_clock::paris_day_start;
 use reqwest::Url;
 use tokio::net::TcpListener;
 use tracing::error;
 use use_cases::{
-    CalendarDay, HEALTH_METRICS, ImportReader, build_alert_summary, build_health, build_history,
-    build_import_summary, build_overview, history_query, read_part_blocking,
+    AlertReader, CalendarDay, HEALTH_METRICS, ImportReader, ReadError, build_alert_summary,
+    build_health, build_history, build_import_summary, build_overview, history_query, read_part,
+    read_part_blocking,
 };
 
-use crate::alerter_client::AlerterClient;
 use crate::health_days::health_days;
 use crate::imports_page::Imports;
 use crate::store_client::{StoreClient, StoreClientError};
@@ -29,9 +29,9 @@ use crate::{
 
 const HEALTH_DAYS: usize = 30;
 
-struct AppState<I> {
+struct AppState<A, I> {
     store: StoreClient,
-    alerter: AlerterClient,
+    alerts: Arc<A>,
     /// Absent without a `[health_collector]` section.
     imports: Option<Arc<I>>,
     thermometers: Vec<Thermometer>,
@@ -40,16 +40,16 @@ struct AppState<I> {
 /// Where the other parts answer.
 pub struct PartAddresses {
     pub store: SocketAddr,
-    pub alerter: SocketAddr,
 }
 
-pub async fn run<I: ImportReader>(
+pub async fn run<A: AlertReader, I: ImportReader>(
     config: Config,
     listener: TcpListener,
     parts: PartAddresses,
+    alerts: A,
     imports: Option<Arc<I>>,
 ) -> anyhow::Result<Infallible> {
-    let served = axum::serve(listener, app(&config, &parts, imports)?).await;
+    let served = axum::serve(listener, app(&config, &parts, alerts, imports)?).await;
     Err(anyhow!("http server ended: {served:?}"))
 }
 
@@ -57,23 +57,23 @@ fn base_url(address: SocketAddr) -> anyhow::Result<Url> {
     Ok(Url::parse(&format!("http://{address}/"))?)
 }
 
-fn app<I: ImportReader>(
+fn app<A: AlertReader, I: ImportReader>(
     config: &Config,
     parts: &PartAddresses,
+    alerts: A,
     imports: Option<Arc<I>>,
 ) -> anyhow::Result<Router> {
     let store_url = base_url(parts.store)?;
-    let alerter_url = base_url(parts.alerter)?;
     let state = AppState {
         store: StoreClient::new(store_url.join("latest")?, store_url.join("series")?),
-        alerter: AlerterClient::new(alerter_url.join("alerts")?),
+        alerts: Arc::new(alerts),
         imports,
         thermometers: config.thermometers.clone(),
     };
     Ok(state.router())
 }
 
-impl<I: ImportReader> AppState<I> {
+impl<A: AlertReader, I: ImportReader> AppState<A, I> {
     fn router(self) -> Router {
         Router::new()
             .route("/", get(Self::overview))
@@ -90,9 +90,14 @@ impl<I: ImportReader> AppState<I> {
             .with_state(Arc::new(self))
     }
 
+    async fn read_alerts(&self) -> Result<AlertState, ReadError<A::Error>> {
+        let reader = Arc::clone(&self.alerts);
+        read_part(async move { reader.alerts().await }).await
+    }
+
     async fn overview(State(state): State<Arc<Self>>) -> Response {
         let now = Timestamp::now();
-        let (latest, alerts) = tokio::join!(state.store.latest(), state.alerter.alerts());
+        let (latest, alerts) = tokio::join!(state.store.latest(), state.read_alerts());
         let overview = latest
             .inspect_err(|error| error!(%error, "cannot read latest values from the store"))
             .ok()
@@ -123,8 +128,7 @@ impl<I: ImportReader> AppState<I> {
     async fn alerts(State(state): State<Arc<Self>>) -> Response {
         let now = Timestamp::now();
         let summary = state
-            .alerter
-            .alerts()
+            .read_alerts()
             .await
             .inspect_err(|error| error!(%error, "cannot read the alerts from the alerter"))
             .ok()
@@ -189,19 +193,23 @@ async fn health_measurements(
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
+    use std::io;
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
+    use axum::Router;
     use axum::extract::{Query, State};
     use axum::http::StatusCode;
+    use axum::routing::get;
     use config::Config;
-    use domain::{ImportStatus, Timestamp};
+    use domain::{AlertState, ImportStatus, Thermometer, Timestamp, batch};
     use reqwest::Url;
+    use tokio::net::TcpListener;
     use tokio::sync::Notify;
-    use tokio::time::advance;
-    use use_cases::{ImportReader, READ_LIMIT};
+    use tokio::time::{advance, timeout};
+    use use_cases::{AlertReader, ImportReader, READ_LIMIT};
 
-    use crate::alerter_client::AlerterClient;
     use crate::page::read;
     use crate::store_client::StoreClient;
 
@@ -230,17 +238,77 @@ mod tests {
         }
     }
 
-    type TestState = AppState<FakeImports>;
+    enum FakeAlerts {
+        Fails,
+        Panics,
+        Pending,
+    }
 
-    /// A state whose store and alerter refuse every connection.
+    impl AlertReader for FakeAlerts {
+        type Error = io::Error;
+
+        async fn alerts(&self) -> Result<AlertState, io::Error> {
+            match self {
+                Self::Fails => Err(io::Error::other("the alerter is gone")),
+                Self::Panics => panic!("the alerts read fails"),
+                Self::Pending => pending().await,
+            }
+        }
+    }
+
+    type TestState = AppState<FakeAlerts, FakeImports>;
+
+    fn state_with(
+        store: &Url,
+        alerts: FakeAlerts,
+        imports: Option<FakeImports>,
+        thermometers: Vec<Thermometer>,
+    ) -> Arc<TestState> {
+        let url = |path| store.join(path).expect("valid url");
+        Arc::new(AppState {
+            store: StoreClient::new(url("latest"), url("series")),
+            alerts: Arc::new(alerts),
+            imports: imports.map(Arc::new),
+            thermometers,
+        })
+    }
+
+    /// A state whose store refuses every connection and whose alerts fail.
     fn state(imports: Option<FakeImports>) -> Arc<TestState> {
         let unreachable = Url::parse("http://127.0.0.1:1/").expect("valid url");
-        Arc::new(AppState {
-            store: StoreClient::new(unreachable.clone(), unreachable.clone()),
-            alerter: AlerterClient::new(unreachable),
-            imports: imports.map(Arc::new),
-            thermometers: Vec::new(),
-        })
+        state_with(&unreachable, FakeAlerts::Fails, imports, Vec::new())
+    }
+
+    /// A store that holds no measurement yet.
+    async fn empty_store() -> Url {
+        let router = Router::new().route("/latest", get(|| async { batch::encode(&[]) }));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("binds");
+        let address = listener.local_addr().expect("has an address");
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        Url::parse(&format!("http://{address}/")).expect("valid url")
+    }
+
+    async fn assert_only_the_alerts_are_unavailable(alerts: FakeAlerts) {
+        let config: Config = EXAMPLE.parse().expect("example is valid");
+        let room = config.thermometers[0].room.to_string();
+        let state = state_with(&empty_store().await, alerts, None, config.thermometers);
+        let pages = async {
+            tokio::join!(
+                TestState::alerts(State(Arc::clone(&state))),
+                TestState::overview(State(state)),
+            )
+        };
+        let (alerts, overview) = timeout(Duration::from_secs(30), pages)
+            .await
+            .expect("both pages answer");
+
+        let (status, html) = read(alerts).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(html.contains("Alerts unavailable"));
+        let (status, html) = read(overview).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("Alerts unavailable"));
+        assert!(html.contains(&room));
     }
 
     const EXAMPLE: &str = include_str!("../../../config.example.toml");
@@ -249,23 +317,28 @@ mod tests {
     fn the_app_builds_from_the_example_config() {
         let config: Config = EXAMPLE.parse().expect("example is valid");
         let address = "127.0.0.1:1".parse().expect("valid address");
-        let parts = PartAddresses {
-            store: address,
-            alerter: address,
-        };
-        assert!(app::<FakeImports>(&config, &parts, None).is_ok());
+        let parts = PartAddresses { store: address };
+        assert!(app::<_, FakeImports>(&config, &parts, FakeAlerts::Fails, None).is_ok());
     }
 
     #[tokio::test]
-    async fn an_unreachable_alerter_is_a_bad_gateway_with_a_notice() {
-        let state = state(None);
-        let (status, html) = read(TestState::alerts(State(state)).await).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
-        assert!(html.contains("Alerts unavailable"));
+    async fn failing_alerts_leave_the_rooms_on_the_overview() {
+        assert_only_the_alerts_are_unavailable(FakeAlerts::Fails).await;
     }
 
     #[tokio::test]
-    async fn an_unreachable_store_and_alerter_render_both_notices() {
+    async fn panicking_alerts_leave_the_rooms_on_the_overview() {
+        assert_only_the_alerts_are_unavailable(FakeAlerts::Panics).await;
+    }
+
+    // Real time: paused time would expire the store request before its answer.
+    #[tokio::test]
+    async fn pending_alerts_leave_the_rooms_on_the_overview() {
+        assert_only_the_alerts_are_unavailable(FakeAlerts::Pending).await;
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_store_and_failing_alerts_render_both_notices() {
         let state = state(None);
         let (status, html) = read(TestState::overview(State(state)).await).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
@@ -306,7 +379,8 @@ mod tests {
         let state = state(Some(blocks));
         // Advancing before the read runs would abort it before it starts.
         let (response, ()) = tokio::join!(TestState::imports(State(state)), async {
-            started.notified().await;
+            let signalled = timeout(Duration::from_secs(1), started.notified()).await;
+            signalled.expect("the read starts");
             advance(READ_LIMIT).await;
         });
         let (status, html) = read(response).await;

@@ -1,4 +1,3 @@
-mod alerter_client;
 mod alerts_page;
 mod health_days;
 mod health_page;

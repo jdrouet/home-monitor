@@ -9,13 +9,10 @@ use domain::{AlertState, Timestamp};
 use ntfy::{NtfyNotifier, NtfyTopic};
 use paris_clock::paris_datetime;
 use state_file::StateFile;
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval, interval_at};
 use tracing::warn;
 use use_cases::{AlertStateStore, Alerts, ImportReader, Notifier, read_part_blocking};
-
-use crate::router;
 
 const CLIENT_ID: &str = "alerter";
 const TOPIC_ENV: &str = "NTFY_TOPIC";
@@ -35,15 +32,14 @@ fn topic_from_env(value: Result<String, VarError>) -> anyhow::Result<NtfyTopic> 
 
 pub async fn run<I: ImportReader>(
     config: Config,
-    listener: TcpListener,
     imports: Option<Arc<I>>,
+    report: watch::Sender<Option<AlertState>>,
 ) -> anyhow::Result<Infallible> {
     let notifier = notifier(&config)?;
     let store = StateFile::new(config.alerter.state_path());
     let alerts = Alerts::new(&config.thermometers, &store, Timestamp::now());
-    let (report, reader) = watch::channel(alerts.state(Timestamp::now()));
+    report.send_replace(Some(alerts.state(Timestamp::now())));
     tokio::select! {
-        served = axum::serve(listener, router::router(reader)) => Err(anyhow!("http server ended: {served:?}")),
         error = mqtt::subscribe(&config.mqtt.host, config.mqtt.port, CLIENT_ID, |batch| {
             alerts.observe(&batch);
             Ok::<(), Infallible>(())
@@ -98,20 +94,20 @@ async fn poll_once<I: ImportReader, N: Notifier, S: AlertStateStore>(
     }
 }
 
-/// Checks every `CHECK_PERIOD` and publishes the alert report after each pass.
-/// A pass waits for its notifications, so the report is refreshed normally
+/// Checks every `CHECK_PERIOD` and publishes the alert state after each pass.
+/// A pass waits for its notifications, so the published state is refreshed normally
 /// every 60 s and later when ntfy is slow.
 async fn notify_every<N: Notifier, S: AlertStateStore>(
     alerts: &Alerts,
     notifier: &N,
     store: &S,
-    report: &watch::Sender<AlertState>,
+    report: &watch::Sender<Option<AlertState>>,
 ) -> Infallible {
     let mut ticker = interval_at(Instant::now() + CHECK_PERIOD, CHECK_PERIOD);
     loop {
         ticker.tick().await;
         alerts.notify_due(notifier, store, Timestamp::now).await;
-        report.send_replace(alerts.state(Timestamp::now()));
+        report.send_replace(Some(alerts.state(Timestamp::now())));
     }
 }
 
@@ -155,7 +151,7 @@ mod tests {
         ImportJob, ImportStatus, Timestamp,
     };
     use tokio::sync::Notify;
-    use tokio::time::advance;
+    use tokio::time::{advance, timeout};
     use tracing_subscriber::fmt::MakeWriter;
     use use_cases::{AlertStateStore, Alerts, ImportReader, Notification, Notifier, READ_LIMIT};
 
@@ -322,7 +318,8 @@ mod tests {
         let (alerts, notifier) = (alerts(), FakeNotifier::default());
         // Advancing before the read runs would abort it before it starts.
         tokio::join!(poll_once(&reader, &alerts, &notifier, &FakeStore), async {
-            reader.blocked.notified().await;
+            let signalled = timeout(Duration::from_secs(1), reader.blocked.notified()).await;
+            signalled.expect("the read starts");
             advance(READ_LIMIT).await;
         });
         assert!(notifier.sent.borrow().is_empty());

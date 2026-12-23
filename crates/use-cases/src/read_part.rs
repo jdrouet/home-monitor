@@ -82,7 +82,8 @@ mod tests {
         });
         // Advancing before the read runs would abort it before it starts.
         let (answer, ()) = tokio::join!(read, async {
-            started.notified().await;
+            let signalled = timeout(Duration::from_secs(1), started.notified()).await;
+            signalled.expect("the read starts");
             advance(READ_LIMIT).await;
         });
         assert_eq!(answer, Err(ReadError::TimedOut));
