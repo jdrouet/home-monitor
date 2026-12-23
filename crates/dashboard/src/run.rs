@@ -46,23 +46,14 @@ where
     A: AlertReader,
     I: ImportReader,
 {
-    let served = axum::serve(listener, app(&config, store, alerts, imports)).await;
-    Err(anyhow!("http server ended: {served:?}"))
-}
-
-fn app<S, A, I>(config: &Config, store: Arc<S>, alerts: A, imports: Option<Arc<I>>) -> Router
-where
-    S: MeasurementStore + Send + Sync + 'static,
-    A: AlertReader,
-    I: ImportReader,
-{
     let state = AppState {
         store,
         alerts: Arc::new(alerts),
         imports,
-        thermometers: config.thermometers.clone(),
+        thermometers: config.thermometers,
     };
-    state.router()
+    let served = axum::serve(listener, state.router()).await;
+    Err(anyhow!("http server ended: {served:?}"))
 }
 
 impl<S, A, I> AppState<S, A, I>
