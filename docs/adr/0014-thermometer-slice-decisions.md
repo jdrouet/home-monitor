@@ -1,7 +1,8 @@
 # ADR-0014: Thermometer slice decisions
 
 Status: accepted (`GET /latest` and the HTTP use of the batch format removed
-by ADR-0028)
+by ADR-0028; `mqtt` crate removed by ADR-0029, the batch format survives in the
+store's snapshot of latest values)
 
 ## Context
 The first slice (issue #1) needed choices that earlier ADRs leave open:

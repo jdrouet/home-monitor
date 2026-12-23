@@ -3,7 +3,8 @@ use tracing::warn;
 
 use crate::MeasurementStore;
 
-/// Drops non-finite values one by one with a warning, saves the rest, returns them.
+/// Drops non-finite values with a warning, saves the rest and returns the finite
+/// values, including any the store already had.
 pub fn save_batch<S: MeasurementStore>(
     store: &S,
     mut batch: Vec<Measurement>,

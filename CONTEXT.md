@@ -71,7 +71,7 @@ location (latitude, longitude) is set in `config.toml`.
 
 ## Delivery order
 
-1. Thermometer slice: workspace, `ble-collector` (BTHome), Mosquitto, `store`,
+1. Thermometer slice: workspace, `ble-collector` (BTHome), `store`,
    minimal overview page.
 2. `weather-collector` (Open-Meteo).
 3. `alerter`: temperature and offline rules, self-hosted ntfy.

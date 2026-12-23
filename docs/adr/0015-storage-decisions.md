@@ -1,7 +1,8 @@
 # ADR-0015: Write-ahead log, flush, and series query
 
 Status: accepted (`GET /series` and `/latest` replaced by `MeasurementStore`
-calls, ADR-0028)
+calls, ADR-0028; MQTT acks and redelivery replaced by the answer after fsync,
+ADR-0029)
 
 ## Context
 Issue #13 needs readings kept across restarts, stored once, and queried per day

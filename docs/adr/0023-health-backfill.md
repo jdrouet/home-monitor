@@ -1,6 +1,6 @@
 # ADR-0023: Garmin health backfill
 
-Status: accepted (runner shared with the gap fill by ADR-0024; window checks within a step amended by ADR-0025; per-day log amended for #39; transient stops retried within the window by ADR-0027, #44)
+Status: accepted (runner shared with the gap fill by ADR-0024; window checks within a step amended by ADR-0025; per-day log amended for #39; transient stops retried within the window by ADR-0027, #44; delivery amended by ADR-0029)
 
 ## Context
 Issue #15. ADR-0008 promised a one-time, rate-limited backfill of one year of
@@ -46,6 +46,8 @@ Garmin data. ADR-0022 deferred later syncs and failed days to it.
   is queued in the MQTT client, as for every collector. A crash after the
   cursor passed a queued day can lose that day. A crash before the cursor save
   repeats a day, which is harmless: same stamp, first stored wins (ADR-0015).
+  Amended by ADR-0029: a batch is accepted only once the store has saved it, so
+  a crash no longer loses a day the cursor passed.
 - Rejected: a concurrent task, exponential backoff, a `backfill_file` config
   key, a range ending yesterday.
 
