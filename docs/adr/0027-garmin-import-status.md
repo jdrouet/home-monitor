@@ -1,6 +1,7 @@
 # ADR-0027: Garmin import status and give-up notification
 
-Status: accepted (retries added for #44)
+Status: accepted (retries added for #44; internal addresses, rollout and
+restarts amended by ADR-0028)
 
 ## Context
 Issue #43. The 2026-11-16 01:00 archive stop was found only in the logs.
@@ -58,8 +59,9 @@ define the jobs and the chain that runs after each daily pull.
     restarts, and a retried pull would publish `session_valid` again at another
     stamp, which changes the login alert's input (ADR-0024).
   - The retry budget and wake time are in memory. A collector restart starts a
-    fresh budget; this is accepted because restarts are rare and operator-driven,
-    and the pacer still applies.
+    fresh budget; this is accepted although any part's failure restarts the
+    collector (ADR-0028): the 60 s wait before the first pull keeps faster
+    restart loops away from Garmin, and the pacer still applies.
   - A health day skipped on a transport error, a 5xx or a malformed day keeps the
     ADR-0023 behaviour: skipped and logged. It can remain missing, because the
     gap fill does not generally revisit it apart from its rule for yesterday. A

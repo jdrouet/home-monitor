@@ -1,6 +1,6 @@
 # ADR-0022: Garmin health collection
 
-Status: accepted (backfill consequence amended by ADR-0023; session outcomes and repair of missed days amended by ADR-0024; request pacing amended by ADR-0025; give-up notification of daily pulls added by ADR-0027)
+Status: accepted (backfill consequence amended by ADR-0023; session outcomes and repair of missed days amended by ADR-0024; request pacing amended by ADR-0025; give-up notification of daily pulls added by ADR-0027; startup pull, login command and missing section amended by ADR-0028)
 
 ## Context
 Issue #12 needs daily sleep, resting heart rate, steps and Body Battery from
@@ -33,7 +33,7 @@ day's first, partial value would be kept and its final value dropped.
   pull and is reported as such for alerting (#16); a session or authentication
   error during data fetches also counts as a failed session; any other failed
   day is skipped.
-- Pulls run at startup and daily at 10:00 Europe/Paris. Today is always
+- Pulls run 60 s after startup (ADR-0028) and daily at 10:00 Europe/Paris. Today is always
   pulled; yesterday only from 10:00 on.
 - Source kind `health`, source id `garmin`: `sleep_duration` (s),
   `sleep_score`, `resting_heart_rate` (bpm), `steps`, `body_battery_max` and

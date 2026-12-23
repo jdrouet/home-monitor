@@ -1,6 +1,7 @@
 # ADR-0012: Configuration, secrets, and operations
 
-Status: accepted (state moved to bind-mounted folders for #41)
+Status: accepted (state moved to bind-mounted folders for #41; `/healthz` and
+the alerter's folder amended by ADR-0028)
 
 ## Decision
 - `config.toml` contains no secrets; the repository ships `config.example.toml`.

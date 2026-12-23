@@ -1,6 +1,6 @@
 # ADR-0016: Native multi-arch image builds published to ghcr.io
 
-Status: accepted
+Status: accepted (one image stage and image per service superseded by ADR-0028)
 
 ## Context
 Issue #2 needs every merge to main to publish images for the Pi (linux/arm64)
