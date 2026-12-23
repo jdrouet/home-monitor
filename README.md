@@ -278,7 +278,8 @@ The old version does not show readings taken since the switch: they stay in
    ```
 
 2. Copy the newest Garmin token back, so that you need no new login. Skip this
-   without a `garmin-tokens` volume. Copy only this file:
+   without a `garmin-tokens` volume, or if `data/garmin-tokens` does not exist:
+   then the volume still has the newest token. Copy only this file:
 
    ```sh
    cp -p data/garmin-tokens/garmin_tokens.json /var/lib/docker/volumes/home-monitor_garmin-tokens/_data/
