@@ -109,7 +109,7 @@ mod tests {
             let mut failures_left = self.failures_left.lock().expect("lock");
             if *failures_left > 0 {
                 *failures_left -= 1;
-                return Err(io::Error::other("broker down"));
+                return Err(io::Error::other("store down"));
             }
             self.published.lock().expect("lock").push((
                 source_kind,

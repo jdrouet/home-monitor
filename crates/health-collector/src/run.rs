@@ -1,10 +1,9 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use config::{HealthCollectorConfig, MqttConfig};
+use config::HealthCollectorConfig;
 use domain::{GARMIN, ImportAttempt, ImportJob, ImportStatus, SourceId, Timestamp};
 use garmin_connect::{GarminConnect, TokenFile};
-use mqtt::MqttPublisher;
 use paris_clock::paris_date;
 use state_file::{ActivityCursorFile, ArchiveDir, BackfillFile};
 use tokio::sync::watch;
@@ -16,7 +15,6 @@ use use_cases::{
 
 use crate::schedule::{completed_day_stamp, next_pull, pull_days, wait_until};
 
-const CLIENT_ID: &str = "health-collector";
 pub(crate) const GAP_FILE: &str = "garmin_gap.json";
 pub(crate) const BACKFILL_FILE: &str = "garmin_backfill.json";
 pub(crate) const ACTIVITIES_FILE: &str = "garmin_activities.json";
@@ -24,13 +22,12 @@ pub(crate) const ARCHIVE_FILE: &str = "garmin_archive.json";
 // A fast restart loop must not reach Garmin.
 const FIRST_PULL_DELAY: Duration = Duration::from_secs(60);
 
-pub async fn run(
-    mqtt: MqttConfig,
+pub async fn run<P: Publisher>(
     health: HealthCollectorConfig,
+    publisher: P,
     jobs: watch::Sender<ImportStatus>,
 ) -> anyhow::Result<Infallible> {
     let provider = GarminConnect::new(TokenFile::new(health.token_file.clone()))?;
-    let publisher = MqttPublisher::connect(&mqtt.host, mqtt.port, CLIENT_ID);
     let cursor_file = |name: &str| BackfillFile::new(health.token_file.with_file_name(name));
     let backfill_store = cursor_file(BACKFILL_FILE);
     let gap_store = cursor_file(GAP_FILE);

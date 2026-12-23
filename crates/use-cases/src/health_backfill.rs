@@ -349,7 +349,7 @@ mod tests {
                 .iter()
                 .any(|measurement| self.failing.contains(&measurement.timestamp.as_micros()))
             {
-                return Err(io::Error::other("broker down"));
+                return Err(io::Error::other("store down"));
             }
             self.published.lock().expect("lock").push((
                 source_kind,

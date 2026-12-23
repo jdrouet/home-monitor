@@ -6,11 +6,17 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-config.workspace = true
 domain.workspace = true
-mqtt.workspace = true
-tokio = { workspace = true, features = ["macros", "time"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+tracing.workspace = true
 use-cases.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+storage.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["rt", "test-util"] }
 
 [lints]
 workspace = true

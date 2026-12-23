@@ -19,8 +19,10 @@ tracing-subscriber.workspace = true
 weather-collector.workspace = true
 
 [dev-dependencies]
+domain.workspace = true
 tempfile = "3"
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "time"] }
+use-cases.workspace = true
 
 [lints]
 workspace = true

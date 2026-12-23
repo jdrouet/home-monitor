@@ -21,12 +21,10 @@ dashboard = { path = "crates/dashboard" }
 domain = { path = "crates/domain" }
 garmin-connect = { path = "crates/garmin-connect" }
 health-collector = { path = "crates/health-collector" }
-mqtt = { path = "crates/mqtt" }
 ntfy = { path = "crates/ntfy" }
 open-meteo = { path = "crates/open-meteo" }
 paris-clock = { path = "crates/paris-clock" }
 reqwest = { version = "0.13", default-features = false }
-rumqttc = { version = "0.25", default-features = false }
 serde = { version = "1", features = ["derive"] }
 state-file = { path = "crates/state-file" }
 storage = { path = "crates/storage" }

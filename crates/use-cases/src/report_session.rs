@@ -61,7 +61,7 @@ mod tests {
             measurements: &[Measurement],
         ) -> Result<(), io::Error> {
             if self.failing {
-                return Err(io::Error::other("broker down"));
+                return Err(io::Error::other("store down"));
             }
             self.published.lock().expect("lock").push((
                 source_kind,

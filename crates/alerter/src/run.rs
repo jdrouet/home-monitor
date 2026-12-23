@@ -5,16 +5,15 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use config::Config;
-use domain::{AlertState, Timestamp};
+use domain::{AlertState, Measurement, Timestamp};
 use ntfy::{NtfyNotifier, NtfyTopic};
 use paris_clock::paris_datetime;
 use state_file::StateFile;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval, interval_at};
 use tracing::warn;
 use use_cases::{AlertStateStore, Alerts, ImportReader, Notifier, read_part_blocking};
 
-const CLIENT_ID: &str = "alerter";
 const TOPIC_ENV: &str = "NTFY_TOPIC";
 const CHECK_PERIOD: Duration = Duration::from_secs(60);
 const POLL_PERIOD: Duration = Duration::from_secs(60);
@@ -33,6 +32,7 @@ fn topic_from_env(value: Result<String, VarError>) -> anyhow::Result<NtfyTopic> 
 pub async fn run<I: ImportReader>(
     config: Config,
     imports: Option<Arc<I>>,
+    measurements: mpsc::Receiver<Vec<Measurement>>,
     report: watch::Sender<Option<AlertState>>,
 ) -> anyhow::Result<Infallible> {
     let notifier = notifier(&config)?;
@@ -40,13 +40,22 @@ pub async fn run<I: ImportReader>(
     let alerts = Alerts::new(&config.thermometers, &store, Timestamp::now());
     report.send_replace(Some(alerts.state(Timestamp::now())));
     tokio::select! {
-        error = mqtt::subscribe(&config.mqtt.host, config.mqtt.port, CLIENT_ID, |batch| {
-            alerts.observe(&batch);
-            Ok::<(), Infallible>(())
-        }) => Err(error.into()),
+        never = observe(&alerts, measurements) => match never {},
         never = notify_every(&alerts, &notifier, &store, &report) => match never {},
         never = poll_imports(imports.as_ref(), &alerts, &notifier, &store) => match never {},
     }
+}
+
+/// Feeds every saved batch to the alerts. Never ends: a closed queue means the
+/// store stopped, and the store reports why.
+async fn observe(
+    alerts: &Alerts,
+    mut measurements: mpsc::Receiver<Vec<Measurement>>,
+) -> Infallible {
+    while let Some(batch) = measurements.recv().await {
+        alerts.observe(&batch);
+    }
+    std::future::pending().await
 }
 
 /// Reads the import status every `POLL_PERIOD` and sends the notifications it
@@ -147,15 +156,16 @@ mod tests {
     use std::time::Duration;
 
     use domain::{
-        AlertState, AttemptEnd, AttemptOutcome, ImportAttempt, ImportCounts, ImportFailure,
-        ImportJob, ImportStatus, Timestamp,
+        AlertState, AttemptEnd, AttemptOutcome, GARMIN, ImportAttempt, ImportCounts, ImportFailure,
+        ImportJob, ImportStatus, Measurement, Metric, SourceKind, Timestamp,
     };
+    use tokio::sync::mpsc as queue;
     use tokio::sync::{Notify, watch};
     use tokio::time::{advance, timeout};
     use tracing_subscriber::fmt::MakeWriter;
     use use_cases::{AlertStateStore, Alerts, ImportReader, Notification, Notifier, READ_LIMIT};
 
-    use super::{CHECK_PERIOD, notify_every, paris_time, poll_once};
+    use super::{CHECK_PERIOD, notify_every, observe, paris_time, poll_once};
 
     const SENTINEL: &str = "SENTINEL_PANIC_TEXT";
 
@@ -298,6 +308,39 @@ mod tests {
 
     fn alerts() -> Alerts {
         Alerts::new(&[], &FakeStore, Timestamp::now())
+    }
+
+    fn session_expired() -> Vec<Measurement> {
+        vec![Measurement {
+            timestamp: Timestamp::from_micros(1),
+            source_kind: SourceKind::Health,
+            source_id: GARMIN.to_owned().into(),
+            metric: Metric::SessionValid,
+            value: 0.0,
+        }]
+    }
+
+    fn login_failed_at(alerts: &Alerts) -> Option<Timestamp> {
+        alerts.state(Timestamp::now()).garmin_login?.failed_at
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn batches_queued_before_the_start_are_observed() {
+        let (sender, measurements) = queue::channel(1);
+        sender.try_send(session_expired()).expect("queued");
+        let alerts = alerts();
+        let running = timeout(Duration::from_secs(1), observe(&alerts, measurements)).await;
+        assert_eq!(login_failed_at(&alerts), Some(Timestamp::from_micros(1)));
+        assert!(running.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_queue_does_not_end_the_loop() {
+        let (sender, measurements) = queue::channel::<Vec<Measurement>>(1);
+        drop(sender);
+        let alerts = alerts();
+        let running = timeout(Duration::from_secs(1), observe(&alerts, measurements)).await;
+        assert!(running.is_err(), "the loop returned");
     }
 
     #[tokio::test(start_paused = true)]
