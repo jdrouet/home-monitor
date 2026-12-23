@@ -5,7 +5,7 @@ pub enum ReadError<E> {
     Failed(E),
     #[error("no answer in time")]
     TimedOut,
-    /// The panic message is left out, as it may carry data.
+    /// The panic message is left out of this error; the panic hook still prints it.
     #[error("the read stopped before it answered")]
     Stopped,
 }

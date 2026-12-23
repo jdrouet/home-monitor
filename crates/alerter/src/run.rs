@@ -150,12 +150,12 @@ mod tests {
         AlertState, AttemptEnd, AttemptOutcome, ImportAttempt, ImportCounts, ImportFailure,
         ImportJob, ImportStatus, Timestamp,
     };
-    use tokio::sync::Notify;
+    use tokio::sync::{Notify, watch};
     use tokio::time::{advance, timeout};
     use tracing_subscriber::fmt::MakeWriter;
     use use_cases::{AlertStateStore, Alerts, ImportReader, Notification, Notifier, READ_LIMIT};
 
-    use super::{paris_time, poll_once};
+    use super::{CHECK_PERIOD, notify_every, paris_time, poll_once};
 
     const SENTINEL: &str = "SENTINEL_PANIC_TEXT";
 
@@ -300,6 +300,18 @@ mod tests {
         Alerts::new(&[], &FakeStore, Timestamp::now())
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_alert_state_is_reported_after_each_check() {
+        let (alerts, notifier) = (alerts(), FakeNotifier::default());
+        let (report, mut reported) = watch::channel(None);
+        let wait = timeout(CHECK_PERIOD + Duration::from_secs(1), reported.changed());
+        tokio::select! {
+            never = notify_every(&alerts, &notifier, &FakeStore, &report) => match never {},
+            _ = wait => {}
+        }
+        assert_eq!(*reported.borrow(), Some(alerts.state(Timestamp::now())));
+    }
+
     #[tokio::test]
     async fn a_poll_after_a_panicking_one_notifies_the_give_up() {
         let reader = imports(FirstRead::Panics);
@@ -329,7 +341,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_panicking_read_logs_a_category_and_never_the_panic_message() {
+    async fn a_panicking_read_warns_with_a_category_only() {
         let captured = capture();
         let reader = imports(FirstRead::Panics);
         let (alerts, notifier) = (alerts(), FakeNotifier::default());
