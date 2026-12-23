@@ -1,16 +1,4 @@
 services:
-  mosquitto:
-    image: eclipse-mosquitto:2
-    restart: unless-stopped
-    volumes:
-      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
-      - ./data/mosquitto:/mosquitto/data
-    healthcheck:
-      test: ["CMD", "mosquitto_sub", "-t", "$$SYS/#", "-C", "1", "-W", "3"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-
   home-monitor:
     image: ghcr.io/jdrouet/home-monitor:latest
     restart: unless-stopped
@@ -33,8 +21,6 @@ services:
       timeout: 3s
       retries: 3
     depends_on:
-      mosquitto:
-        condition: service_healthy
       ntfy:
         condition: service_started
 

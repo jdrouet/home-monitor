@@ -23,7 +23,8 @@ const DEFAULT_ARCHIVE_DIR: &str = "/archive/garmin";
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    pub mqtt: MqttConfig,
+    // Files written for the MQTT broker still have the section.
+    mqtt: Option<IgnoredAny>,
     #[serde(default)]
     pub ble_collector: BleCollectorConfig,
     pub store: StoreConfig,
@@ -32,13 +33,6 @@ pub struct Config {
     pub weather_collector: Option<WeatherCollectorConfig>,
     pub health_collector: Option<HealthCollectorConfig>,
     pub thermometers: Vec<Thermometer>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MqttConfig {
-    pub host: String,
-    pub port: u16,
 }
 
 // The `IgnoredAny` keys keep config files from before the single program valid.
@@ -172,11 +166,15 @@ impl Config {
                 health.and_then(|section| section.http_listen),
             ),
         ];
-        let mut warnings: Vec<String> = keys
-            .into_iter()
-            .filter(|(_, _, value)| value.is_some())
-            .map(|(section, key, _)| format!("[{section}] {key} is ignored"))
-            .collect();
+        let mut warnings = Vec::new();
+        if self.mqtt.is_some() {
+            warnings.push("[mqtt] is ignored".to_owned());
+        }
+        warnings.extend(
+            keys.into_iter()
+                .filter(|(_, _, value)| value.is_some())
+                .map(|(section, key, _)| format!("[{section}] {key} is ignored")),
+        );
         let state_path = self.alerter.state_path();
         if state_path != self.alerter.state_file {
             warnings.push(format!(
@@ -252,8 +250,6 @@ mod tests {
             .map(|thermometer| thermometer.room.as_str())
             .collect();
         assert_eq!(rooms, ["bedroom", "office", "living room"]);
-        assert_eq!(config.mqtt.host, "mosquitto");
-        assert_eq!(config.mqtt.port, 1883);
         assert_eq!(config.store.data_dir, Path::new("/data"));
         assert_eq!(config.alerter.ntfy_url, "http://ntfy");
     }
@@ -273,6 +269,7 @@ mod tests {
         assert_eq!(
             config.warnings(),
             [
+                "[mqtt] is ignored",
                 "[ble_collector] http_listen is ignored",
                 "[store] http_listen is ignored",
                 "[dashboard] store_url is ignored",
@@ -284,6 +281,18 @@ mod tests {
                 "[health_collector] http_listen is ignored",
             ]
         );
+    }
+
+    #[test]
+    fn an_mqtt_section_is_ignored_with_one_warning() {
+        for section in [
+            "[mqtt]\nhost = \"mosquitto\"\nport = 1883\n",
+            "[mqtt]\nusername = \"home\"\n",
+        ] {
+            let text = format!("{EXAMPLE}\n{section}");
+            let config: Config = text.parse().expect("config is valid");
+            assert_eq!(config.warnings(), ["[mqtt] is ignored"]);
+        }
     }
 
     #[test]
@@ -488,7 +497,6 @@ mod tests {
             EXAMPLE.replace("\"office\"", "\"\""),
             format!("unknown = 1\n{EXAMPLE}"),
             example_without("data_dir = \"/data\"\n"),
-            example_without("[mqtt]\nhost = \"mosquitto\"\nport = 1883\n"),
             example_without(
                 "[alerter]\n# The ntfy topic is a secret: set NTFY_TOPIC in .env.\nntfy_url = \"http://ntfy\"\n\n",
             ),
