@@ -1,57 +1,42 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use anyhow::anyhow;
 use config::{HealthCollectorConfig, MqttConfig};
 use domain::{GARMIN, ImportAttempt, ImportJob, ImportStatus, SourceId, Timestamp};
 use garmin_connect::{GarminConnect, TokenFile};
 use mqtt::MqttPublisher;
 use paris_clock::paris_date;
 use state_file::{ActivityCursorFile, ArchiveDir, BackfillFile};
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::sleep;
 use use_cases::{
     ActivityCursorStore, ActivityImport, ArchiveDays, ArchiveSource, BackfillStore, HealthBackfill,
-    HealthImport, ImportCursors, Publisher, PullWindow, RawArchive, collect_health, report_session,
+    HealthImport, Publisher, PullWindow, RawArchive, collect_health, report_session,
 };
 
-use crate::import_view::{self, ImportView};
 use crate::schedule::{completed_day_stamp, next_pull, pull_days, wait_until};
 
 const CLIENT_ID: &str = "health-collector";
-const GAP_FILE: &str = "garmin_gap.json";
-const BACKFILL_FILE: &str = "garmin_backfill.json";
-const ACTIVITIES_FILE: &str = "garmin_activities.json";
-const ARCHIVE_FILE: &str = "garmin_archive.json";
+pub(crate) const GAP_FILE: &str = "garmin_gap.json";
+pub(crate) const BACKFILL_FILE: &str = "garmin_backfill.json";
+pub(crate) const ACTIVITIES_FILE: &str = "garmin_activities.json";
+pub(crate) const ARCHIVE_FILE: &str = "garmin_archive.json";
 // A fast restart loop must not reach Garmin.
 const FIRST_PULL_DELAY: Duration = Duration::from_secs(60);
 
 pub async fn run(
     mqtt: MqttConfig,
     health: HealthCollectorConfig,
-    listener: TcpListener,
+    jobs: watch::Sender<ImportStatus>,
 ) -> anyhow::Result<Infallible> {
     let provider = GarminConnect::new(TokenFile::new(health.token_file.clone()))?;
     let publisher = MqttPublisher::connect(&mqtt.host, mqtt.port, CLIENT_ID);
     let cursor_file = |name: &str| BackfillFile::new(health.token_file.with_file_name(name));
-    let activity_file =
-        || ActivityCursorFile::new(health.token_file.with_file_name(ACTIVITIES_FILE));
     let backfill_store = cursor_file(BACKFILL_FILE);
     let gap_store = cursor_file(GAP_FILE);
     let archive = ArchiveDir::new(health.archive_dir.clone());
-    let activity_store = activity_file();
+    let activity_store = ActivityCursorFile::new(health.token_file.with_file_name(ACTIVITIES_FILE));
     let archive_store = cursor_file(ARCHIVE_FILE);
-    let (jobs, watched) = watch::channel(ImportStatus::default());
-    let router = import_view::router(ImportView {
-        jobs: watched,
-        cursors: ImportCursors {
-            gap: cursor_file(GAP_FILE),
-            yearly: cursor_file(BACKFILL_FILE),
-            activities: activity_file(),
-            archive: cursor_file(ARCHIVE_FILE),
-        },
-    });
     let source_id = SourceId::from(GARMIN.to_owned());
     let import = HealthImport {
         gap: HealthBackfill {
@@ -77,10 +62,7 @@ pub async fn run(
             store: &archive_store,
         },
     };
-    tokio::select! {
-        served = axum::serve(listener, router) => Err(anyhow!("health server ended: {served:?}")),
-        never = pull_forever(&provider, &publisher, &import, &source_id, &jobs) => match never {},
-    }
+    match pull_forever(&provider, &publisher, &import, &source_id, &jobs).await {}
 }
 
 /// Pulls shortly after startup, then at every daily pull time. The next deadline is

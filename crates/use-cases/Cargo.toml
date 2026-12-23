@@ -8,11 +8,12 @@ publish.workspace = true
 bthome.workspace = true
 chrono.workspace = true
 domain.workspace = true
-tokio = { workspace = true, features = ["macros", "time"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 tracing-subscriber.workspace = true
 
 [lints]

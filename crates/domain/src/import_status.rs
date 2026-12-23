@@ -1,13 +1,10 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 use crate::{AttemptOutcome, ImportAttempt, ImportJob, ImportJobStatus, Timestamp};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportStatus {
     /// The scheduled next pull, set by the pull loop.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_pull: Option<Timestamp>,
     pub jobs: BTreeMap<ImportJob, ImportJobStatus>,
 }

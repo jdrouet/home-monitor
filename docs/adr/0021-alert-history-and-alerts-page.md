@@ -1,7 +1,8 @@
 # ADR-0021: Alert history and the alerts page
 
 Status: accepted (alert kinds and state amended by ADR-0024; the overview reads
-alerts since ADR-0026; `http_listen` and `alerter_url` amended by ADR-0028)
+alerts since ADR-0026; `http_listen` and `alerter_url` amended by ADR-0028;
+`GET /alerts` and its JSON report removed by ADR-0028)
 
 ## Context
 Issue #11 needs a dashboard page with active alerts (what, since when) and

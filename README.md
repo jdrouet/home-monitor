@@ -293,9 +293,8 @@ instead.
    including images of other projects.
 
 The program no longer uses the address settings of the old parts and logs one
-warning for each one it finds (`[store] http_listen is ignored`, for example).
-`[dashboard] http_listen` still applies. Delete the ignored lines once you no
-longer intend to roll back.
+warning naming each one it finds. `[dashboard] http_listen` still applies.
+Delete the ignored lines once you no longer intend to roll back.
 
 To roll back, run these commands with the commit noted in step 1. The old
 version needs the old address settings in `config.toml`.

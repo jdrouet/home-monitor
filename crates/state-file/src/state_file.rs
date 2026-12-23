@@ -107,7 +107,7 @@ mod tests {
         );
         state.history.push(ResolvedAlert {
             source_id: SourceId::from("A4:C1:38:00:00:03".to_owned()),
-            kind: AlertKind::Offline,
+            kind: AlertKind::TooHot,
             started: Timestamp::from_micros(40),
             ended: Timestamp::from_micros(50),
         });
@@ -137,7 +137,9 @@ mod tests {
         let json = fs::read_to_string(dir.path().join("alerts.json")).expect("read");
         assert!(json.contains("\"version\":1"));
         assert!(json.contains("\"deviation\":\"too_hot\""));
-        assert!(json.contains("\"history\":[{"));
+        assert!(json.contains(
+            r#""history":[{"source_id":"A4:C1:38:00:00:03","kind":"too_hot","started":40,"ended":50}]"#
+        ));
     }
 
     #[test]

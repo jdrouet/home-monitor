@@ -1,7 +1,8 @@
 # ADR-0027: Garmin import status and give-up notification
 
 Status: accepted (retries added for #44; internal addresses, rollout and
-restarts amended by ADR-0028)
+restarts amended by ADR-0028; `GET /imports`, its version 1 report and the HTTP
+poll replaced by in-process reads, ADR-0028)
 
 ## Context
 Issue #43. The 2026-11-16 01:00 archive stop was found only in the logs.

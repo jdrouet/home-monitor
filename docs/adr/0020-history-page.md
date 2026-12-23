@@ -1,6 +1,6 @@
 # ADR-0020: History page
 
-Status: accepted
+Status: accepted (`GET /series` read in process, ADR-0028)
 
 ## Context
 Issue #10 needs charts of past temperature and humidity per room over 24 h,

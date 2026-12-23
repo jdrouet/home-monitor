@@ -6,16 +6,11 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-axum = { workspace = true, features = ["query"] }
 config.workspace = true
 domain.workspace = true
 mqtt.workspace = true
-storage.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "time"] }
 use-cases.workspace = true
-
-[dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

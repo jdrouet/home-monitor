@@ -30,17 +30,13 @@ name = "alerter"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "config",
  "domain",
  "mqtt",
  "ntfy",
  "paris-clock",
- "reqwest",
  "state-file",
- "thiserror",
  "tokio",
- "tower",
  "tracing",
  "tracing-subscriber",
  "use-cases",
@@ -804,11 +800,8 @@ dependencies = [
  "config",
  "domain",
  "paris-clock",
- "reqwest",
- "thiserror",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "use-cases",
 ]
 
@@ -1783,7 +1776,6 @@ name = "health-collector"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "chrono",
  "config",
  "domain",
@@ -1792,6 +1784,7 @@ dependencies = [
  "paris-clock",
  "rpassword",
  "state-file",
+ "tempfile",
  "tokio",
  "use-cases",
 ]
@@ -1818,6 +1811,7 @@ dependencies = [
  "config",
  "dashboard",
  "health-collector",
+ "storage",
  "store",
  "tempfile",
  "tokio",
@@ -3269,13 +3263,10 @@ name = "store"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "config",
  "domain",
  "mqtt",
- "storage",
  "tokio",
- "tower",
  "use-cases",
 ]
 
@@ -3691,6 +3682,7 @@ dependencies = [
  "bthome",
  "chrono",
  "domain",
+ "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",

@@ -1,8 +1,6 @@
 use chrono::NaiveDate;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportProgress {
     /// Days of a cursor: finished through `done_through`, `left` to go.
     Days { done_through: NaiveDate, left: u32 },

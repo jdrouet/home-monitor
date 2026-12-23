@@ -1,6 +1,6 @@
 # ADR-0006: Query Parquet with DataFusion
 
-Status: accepted
+Status: accepted (HTTP API replaced by in-process reads, ADR-0028)
 
 ## Decision
 `store` queries Parquet with DataFusion (pure Rust, partition pruning) and

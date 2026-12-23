@@ -6,22 +6,19 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-axum.workspace = true
 config.workspace = true
 domain.workspace = true
 mqtt.workspace = true
 ntfy.workspace = true
 paris-clock.workspace = true
-reqwest.workspace = true
 state-file.workspace = true
-thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tracing.workspace = true
 use-cases.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["rt", "test-util"] }
 tracing-subscriber.workspace = true
-tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

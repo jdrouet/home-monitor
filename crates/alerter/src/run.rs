@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::env::{self, VarError};
-use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::anyhow;
@@ -8,22 +8,16 @@ use config::Config;
 use domain::{AlertState, Timestamp};
 use ntfy::{NtfyNotifier, NtfyTopic};
 use paris_clock::paris_datetime;
-use reqwest::Url;
 use state_file::StateFile;
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval, interval_at};
 use tracing::warn;
-use use_cases::{AlertStateStore, Alerts, Notifier};
-
-use crate::import_client::ImportClient;
-use crate::router;
+use use_cases::{AlertStateStore, Alerts, ImportReader, Notifier, read_part_blocking};
 
 const CLIENT_ID: &str = "alerter";
 const TOPIC_ENV: &str = "NTFY_TOPIC";
 const CHECK_PERIOD: Duration = Duration::from_secs(60);
 const POLL_PERIOD: Duration = Duration::from_secs(60);
-const POLL_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn notifier(config: &Config) -> anyhow::Result<NtfyNotifier> {
     let topic = topic_from_env(env::var(TOPIC_ENV))?;
@@ -36,27 +30,16 @@ fn topic_from_env(value: Result<String, VarError>) -> anyhow::Result<NtfyTopic> 
     Ok(value.parse()?)
 }
 
-/// The client for the health collector's import status; absent without one.
-fn import_client(health_collector: Option<SocketAddr>) -> anyhow::Result<Option<ImportClient>> {
-    let Some(address) = health_collector else {
-        return Ok(None);
-    };
-    let url = Url::parse(&format!("http://{address}/imports"))?;
-    Ok(Some(ImportClient::new(url, POLL_TIMEOUT)))
-}
-
-pub async fn run(
+pub async fn run<I: ImportReader>(
     config: Config,
-    listener: TcpListener,
-    health_collector: Option<SocketAddr>,
+    imports: Option<Arc<I>>,
+    report: watch::Sender<Option<AlertState>>,
 ) -> anyhow::Result<Infallible> {
     let notifier = notifier(&config)?;
-    let imports = import_client(health_collector)?;
     let store = StateFile::new(config.alerter.state_path());
     let alerts = Alerts::new(&config.thermometers, &store, Timestamp::now());
-    let (report, reader) = watch::channel(alerts.state(Timestamp::now()));
+    report.send_replace(Some(alerts.state(Timestamp::now())));
     tokio::select! {
-        served = axum::serve(listener, router::router(reader)) => Err(anyhow!("http server ended: {served:?}")),
         error = mqtt::subscribe(&config.mqtt.host, config.mqtt.port, CLIENT_ID, |batch| {
             alerts.observe(&batch);
             Ok::<(), Infallible>(())
@@ -67,21 +50,21 @@ pub async fn run(
 }
 
 /// Reads the import status every `POLL_PERIOD` and sends the notifications it
-/// owes, beside the alert loop. Never ends; without a client it never wakes.
-async fn poll_imports<N: Notifier, S: AlertStateStore>(
-    client: Option<&ImportClient>,
+/// owes, beside the alert loop. Never ends; without a reader it never wakes.
+async fn poll_imports<I: ImportReader, N: Notifier, S: AlertStateStore>(
+    reader: Option<&Arc<I>>,
     alerts: &Alerts,
     notifier: &N,
     store: &S,
 ) -> Infallible {
-    let Some(client) = client else {
+    let Some(reader) = reader else {
         match std::future::pending::<Infallible>().await {}
     };
     let mut ticker = interval(POLL_PERIOD);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        poll_once(client, alerts, notifier, store).await;
+        poll_once(reader, alerts, notifier, store).await;
     }
 }
 
@@ -94,13 +77,14 @@ fn paris_time(at: Timestamp) -> String {
 }
 
 /// A failed poll is logged by category and skipped; it changes nothing else.
-async fn poll_once<N: Notifier, S: AlertStateStore>(
-    client: &ImportClient,
+async fn poll_once<I: ImportReader, N: Notifier, S: AlertStateStore>(
+    reader: &Arc<I>,
     alerts: &Alerts,
     notifier: &N,
     store: &S,
 ) {
-    match client.status().await {
+    let reader = Arc::clone(reader);
+    match read_part_blocking(move || reader.status(Timestamp::now())).await {
         Ok(status) => {
             alerts
                 .notify_imports(&status, notifier, store, Timestamp::now, paris_time)
@@ -110,20 +94,20 @@ async fn poll_once<N: Notifier, S: AlertStateStore>(
     }
 }
 
-/// Checks every `CHECK_PERIOD` and publishes the alert report after each pass.
-/// A pass waits for its notifications, so the report is refreshed normally
+/// Checks every `CHECK_PERIOD` and publishes the alert state after each pass.
+/// A pass waits for its notifications, so the published state is refreshed normally
 /// every 60 s and later when ntfy is slow.
 async fn notify_every<N: Notifier, S: AlertStateStore>(
     alerts: &Alerts,
     notifier: &N,
     store: &S,
-    report: &watch::Sender<AlertState>,
+    report: &watch::Sender<Option<AlertState>>,
 ) -> Infallible {
     let mut ticker = interval_at(Instant::now() + CHECK_PERIOD, CHECK_PERIOD);
     loop {
         ticker.tick().await;
         alerts.notify_due(notifier, store, Timestamp::now).await;
-        report.send_replace(alerts.state(Timestamp::now()));
+        report.send_replace(Some(alerts.state(Timestamp::now())));
     }
 }
 
@@ -159,26 +143,21 @@ mod tests {
     use std::future::{self, Future};
     use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, LazyLock, Mutex};
+    use std::sync::{Arc, LazyLock, Mutex, mpsc};
     use std::time::Duration;
 
-    use axum::Router;
-    use axum::http::StatusCode;
-    use axum::response::IntoResponse;
-    use axum::routing::get;
     use domain::{
         AlertState, AttemptEnd, AttemptOutcome, ImportAttempt, ImportCounts, ImportFailure,
-        ImportJob, ImportStatus, Timestamp, import_report,
+        ImportJob, ImportStatus, Timestamp,
     };
+    use tokio::sync::{Notify, watch};
+    use tokio::time::{advance, timeout};
     use tracing_subscriber::fmt::MakeWriter;
-    use use_cases::{AlertStateStore, Alerts, Notification, Notifier};
+    use use_cases::{AlertStateStore, Alerts, ImportReader, Notification, Notifier, READ_LIMIT};
 
-    use crate::import_client::ImportClient;
-    use crate::import_client::tests::serve;
+    use super::{CHECK_PERIOD, notify_every, paris_time, poll_once};
 
-    use super::{paris_time, poll_once};
-
-    const SENTINEL: &str = "SENTINEL_BODY_TEXT";
+    const SENTINEL: &str = "SENTINEL_PANIC_TEXT";
 
     #[test]
     fn the_next_try_is_shown_in_paris_time() {
@@ -257,11 +236,7 @@ mod tests {
         &CAPTURED
     }
 
-    async fn client_for(router: Router) -> ImportClient {
-        ImportClient::new(serve(router).await, Duration::from_millis(200))
-    }
-
-    fn give_up_report() -> Vec<u8> {
+    fn give_up_status() -> ImportStatus {
         let now = Timestamp::now().as_micros();
         let (started, retry_at) = (
             Timestamp::from_micros(now),
@@ -277,52 +252,103 @@ mod tests {
         };
         let mut status = ImportStatus::default();
         status.record(ImportJob::Workouts, attempt, retry_at, None);
-        import_report::encode(&status)
+        status
+    }
+
+    /// What the first read does; later reads report a give-up.
+    enum FirstRead {
+        Panics,
+        /// Until the sender is dropped, then reports the give-up too.
+        Blocks(Mutex<mpsc::Receiver<()>>),
+    }
+
+    struct FakeImports {
+        first: FirstRead,
+        /// Built once: a give-up keeps its `retry_at` between reads.
+        status: ImportStatus,
+        reads: AtomicUsize,
+        /// Signals that the blocking read is running.
+        blocked: Notify,
+    }
+
+    impl ImportReader for FakeImports {
+        fn status(&self, _now: Timestamp) -> ImportStatus {
+            if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                match &self.first {
+                    FirstRead::Panics => panic!("{SENTINEL}"),
+                    FirstRead::Blocks(released) => {
+                        let released = released.lock().expect("lock");
+                        self.blocked.notify_one();
+                        let _ = released.recv_timeout(Duration::from_secs(10));
+                    }
+                }
+            }
+            self.status.clone()
+        }
+    }
+
+    fn imports(first: FirstRead) -> Arc<FakeImports> {
+        Arc::new(FakeImports {
+            first,
+            status: give_up_status(),
+            reads: AtomicUsize::new(0),
+            blocked: Notify::new(),
+        })
     }
 
     fn alerts() -> Alerts {
         Alerts::new(&[], &FakeStore, Timestamp::now())
     }
 
-    #[tokio::test]
-    async fn a_poll_after_a_failed_one_notifies_the_give_up() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let report = give_up_report();
-        let handler = get(move || {
-            let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
-            let report = report.clone();
-            async move {
-                if first {
-                    (StatusCode::INTERNAL_SERVER_ERROR, "down").into_response()
-                } else {
-                    report.into_response()
-                }
-            }
-        });
-        let client = client_for(Router::new().route("/imports", handler)).await;
+    #[tokio::test(start_paused = true)]
+    async fn the_alert_state_is_reported_after_each_check() {
         let (alerts, notifier) = (alerts(), FakeNotifier::default());
-        poll_once(&client, &alerts, &notifier, &FakeStore).await;
-        assert!(notifier.sent.borrow().is_empty());
-        poll_once(&client, &alerts, &notifier, &FakeStore).await;
-        poll_once(&client, &alerts, &notifier, &FakeStore).await;
-        assert_eq!(notifier.sent.borrow().len(), 1);
+        let (report, mut reported) = watch::channel(None);
+        let wait = timeout(CHECK_PERIOD + Duration::from_secs(1), reported.changed());
+        tokio::select! {
+            never = notify_every(&alerts, &notifier, &FakeStore, &report) => match never {},
+            _ = wait => {}
+        }
+        assert_eq!(*reported.borrow(), Some(alerts.state(Timestamp::now())));
     }
 
     #[tokio::test]
-    async fn a_malformed_report_logs_a_category_and_never_its_content_or_address() {
-        let captured = capture();
-        let body = format!(r#"{{"version":1,"jobs":"{SENTINEL}"}}"#);
-        let handler = get(move || {
-            let body = body.clone();
-            async move { body }
-        });
-        let client = client_for(Router::new().route("/imports", handler)).await;
+    async fn a_poll_after_a_panicking_one_notifies_the_give_up() {
+        let reader = imports(FirstRead::Panics);
         let (alerts, notifier) = (alerts(), FakeNotifier::default());
-        poll_once(&client, &alerts, &notifier, &FakeStore).await;
+        poll_once(&reader, &alerts, &notifier, &FakeStore).await;
+        assert!(notifier.sent.borrow().is_empty());
+        poll_once(&reader, &alerts, &notifier, &FakeStore).await;
+        poll_once(&reader, &alerts, &notifier, &FakeStore).await;
+        assert_eq!(notifier.sent.borrow().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_poll_sends_nothing_and_the_next_one_notifies() {
+        let (release, released) = mpsc::channel();
+        let reader = imports(FirstRead::Blocks(Mutex::new(released)));
+        let (alerts, notifier) = (alerts(), FakeNotifier::default());
+        // Advancing before the read runs would abort it before it starts.
+        tokio::join!(poll_once(&reader, &alerts, &notifier, &FakeStore), async {
+            let signalled = timeout(Duration::from_secs(1), reader.blocked.notified()).await;
+            signalled.expect("the read starts");
+            advance(READ_LIMIT).await;
+        });
+        assert!(notifier.sent.borrow().is_empty());
+        poll_once(&reader, &alerts, &notifier, &FakeStore).await;
+        assert_eq!(notifier.sent.borrow().len(), 1);
+        drop(release);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_read_warns_with_a_category_only() {
+        let captured = capture();
+        let reader = imports(FirstRead::Panics);
+        let (alerts, notifier) = (alerts(), FakeNotifier::default());
+        poll_once(&reader, &alerts, &notifier, &FakeStore).await;
         let logs = String::from_utf8(captured.0.lock().expect("lock").clone()).expect("utf8");
-        assert!(logs.contains("unusable answer"), "{logs}");
         assert!(!logs.contains(SENTINEL), "{logs}");
-        assert!(!logs.contains("127.0.0.1"), "{logs}");
+        assert!(logs.contains("stopped before it answered"), "{logs}");
         assert!(notifier.sent.borrow().is_empty());
     }
 }
