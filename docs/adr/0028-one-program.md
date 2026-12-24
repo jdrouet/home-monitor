@@ -1,6 +1,7 @@
 # ADR-0028: One program and one image
 
-Status: accepted (internal HTTP replaced by in-process reads for #53)
+Status: accepted (internal HTTP replaced by in-process reads for #53;
+Mosquitto removed by ADR-0029)
 
 ## Context
 Issue #52 asks for less memory and disk on the Pi, one image to pull and one
@@ -11,7 +12,8 @@ service. Existing `config.toml` files must keep working unedited.
 - One binary, `home-monitor`, runs the former services as parts of one process,
   from one image and one Compose service. The service crates are libraries.
   `home-monitor health-collector login` replaces the old login command.
-- Measurements still go through Mosquitto. The dashboard reads the store, the
+- Measurements still go through Mosquitto (amended by ADR-0029: they are now
+  delivered in process). The dashboard reads the store, the
   alerts and the import status through ports in `use-cases`, and the alerter
   reads the import status the same way. `home-monitor` wires the adapters.
 - Each of these reads runs in its own task with a 5 s limit. On a failure, a
@@ -55,7 +57,7 @@ service. Existing `config.toml` files must keep working unedited.
 - One binary with subcommands, still run as six containers: it does not lighten
   the Pi.
 - One process with MQTT replaced by in-memory channels: too large, and it would
-  rewrite ADR-0005.
+  rewrite ADR-0005. Done later, on its own, in ADR-0029.
 - A bare binary under OpenRC or systemd: Compose stays.
 - README steps to edit the internal ports by hand: the file would need a second
   edit once the internal ports went away.

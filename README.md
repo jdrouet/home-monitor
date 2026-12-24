@@ -5,12 +5,13 @@ room on a dashboard and charts past temperature and humidity per room, and sends
 reporting or a room gets too hot or too cold. It also shows the outdoor weather and today's forecast from
 Open-Meteo ([ADR-0018](docs/adr/0018-weather-collection.md)). It can also pull
 daily sleep, resting heart rate, steps and Body Battery from Garmin Connect
-([ADR-0022](docs/adr/0022-health-collection.md)). It runs as three containers:
-Mosquitto, ntfy and `home-monitor`. `home-monitor` is one program made of parts:
+([ADR-0022](docs/adr/0022-health-collection.md)). It runs as two containers:
+ntfy and `home-monitor`. `home-monitor` is one program made of parts:
 `ble-collector`, `store`, `dashboard`, `alerter`, `weather-collector` and
-`health-collector` ([ADR-0028](docs/adr/0028-one-program.md)). The host needs
-BlueZ and D-Bus, because `ble-collector` talks to the Bluetooth adapter through
-them.
+`health-collector` ([ADR-0028](docs/adr/0028-one-program.md)). Readings pass
+between the parts inside the program
+([ADR-0029](docs/adr/0029-in-process-delivery.md)). The host needs BlueZ and
+D-Bus, because `ble-collector` talks to the Bluetooth adapter through them.
 
 ## Images
 
@@ -53,7 +54,6 @@ into the containers (Docker creates any missing folder at startup):
 
 | Folder | Used by | Contents |
 |---|---|---|
-| `data/mosquitto` | the `mosquitto` container | broker persistence |
 | `data/store` | `store` | readings: write-ahead log and Parquet day files |
 | `data/alerter` | `alerter` | sent alerts and their history |
 | `data/garmin-tokens` | `health-collector` | Garmin tokens and import cursors |
@@ -114,9 +114,15 @@ stopped. The backup contains the Garmin tokens: keep it private.
 
 ## Update
 
-If your install still runs one container per part, or keeps its state in named
-volumes, follow [Switching from six containers](#switching-from-six-containers)
-instead.
+Before you run anything, find your case:
+
+- One container per part, state in `data/`: follow
+  [Switching from six containers](#switching-from-six-containers).
+- State in Docker named volumes: follow
+  [Moving an existing install](#moving-an-existing-install-from-named-volumes-to-data).
+- Otherwise, if `docker compose ps` lists `mosquitto`: follow
+  [Switching from Mosquitto](#switching-from-mosquitto).
+- Otherwise, run:
 
 ```sh
 git pull && docker compose pull && docker compose up -d --remove-orphans
@@ -130,39 +136,183 @@ they do not know.
 ### Moving an existing install from named volumes to `data/`
 
 Installs from before the `data/` folders keep their state in Docker named
-volumes. Move it once, as root, with the services stopped. The volume names
-carry the compose project prefix, usually `home-monitor_`; check them with
-`docker volume ls` and skip a volume you do not have. The target folders must not
-exist yet, except `data/` itself.
+volumes and run one container per part. This procedure moves the state and
+switches to the current version. Run it as root in the `home-monitor` folder.
+
+Keep this page open on GitHub: the steps are not in your old checkout. If you
+already ran `git pull`, first run `git checkout <previous commit>`;
+`git reflog` shows that commit. If `mosquitto/mosquitto.conf` is then a
+folder, remove it with `rmdir mosquitto/mosquitto.conf` and run the checkout
+again.
+
+The volume names start with the Compose project name, usually `home-monitor_`.
+Check them with `docker volume ls`, and adjust the paths below if yours differ.
+
+1. Note the current commit, for a rollback:
+
+   ```sh
+   git rev-parse HEAD
+   ```
+
+2. Fetch the new image and check that it matches `main`:
+
+   ```sh
+   docker pull ghcr.io/jdrouet/home-monitor:latest
+   git fetch origin
+   docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ghcr.io/jdrouet/home-monitor:latest
+   git rev-parse origin/main
+   ```
+
+   The last two commands must print the same commit. If they differ, or a
+   command fails, stop: the old containers still run unchanged. Try again
+   later. See [Images](#images).
+3. Check that the collectors reach the broker. Name only the collectors that
+   `docker compose config --services` lists:
+
+   ```sh
+   docker compose logs --since 10m ble-collector weather-collector health-collector | grep 'mqtt connection error'
+   ```
+
+   It must print nothing. If it prints lines, run
+   `docker compose up -d --no-recreate mosquitto`, wait 10 minutes and check
+   again. Readings that a collector has not sent yet are lost when it stops.
+4. Stop the collectors, again only those you have, then everything else:
+
+   ```sh
+   docker compose stop ble-collector weather-collector health-collector
+   sleep 10
+   docker compose stop
+   ```
+
+5. Check that the broker holds no unsaved reading:
+
+   ```sh
+   grep -ac 'measurements/[a-z]' /var/lib/docker/volumes/home-monitor_mosquitto-data/_data/mosquitto.db
+   ```
+
+   It must print `0`. If it prints another number, run these commands, then
+   this check again:
+
+   ```sh
+   docker compose start mosquitto ntfy store alerter
+   sleep 15
+   docker compose stop
+   ```
+
+   If it is still not `0` after three tries, or `grep` cannot find the file, do
+   not continue: `docker compose start` brings the old version back.
+6. Check that `data` holds nothing yet:
+
+   ```sh
+   ls data
+   ```
+
+   It must print nothing, or say that `data` does not exist. If it lists
+   anything, rename the folder and keep it (it can hold Garmin tokens):
+
+   ```sh
+   mv data data.kept-$(date +%Y%m%d-%H%M%S)
+   ```
+
+7. Remove the old containers. The volumes stay.
+
+   ```sh
+   docker compose down --remove-orphans
+   ```
+
+8. Get the new files, copy the volumes and start. Before you run this block,
+   delete the line of each volume you do not have (and the `chmod` line if you
+   have no `garmin-tokens` volume). Run it as one command, so that nothing
+   starts after a failure.
+
+   ```sh
+   V=/var/lib/docker/volumes/home-monitor
+   git checkout main && git pull &&
+     mkdir -p data &&
+     cp -a "${V}_store-data/_data" data/store &&
+     cp -a "${V}_alerter-data/_data" data/alerter &&
+     cp -a "${V}_garmin-tokens/_data" data/garmin-tokens &&
+     cp -a "${V}_garmin-archive/_data" data/garmin-archive &&
+     chmod 0700 data/garmin-tokens &&
+     docker compose up -d
+   ```
+
+   If it fails, fix the reported error, rename `data` as in step 6 if it
+   exists, and run the block again, or follow
+   [Rolling back](#rolling-back-to-named-volumes).
+9. Check the result:
+
+   ```sh
+   docker compose ps
+   docker compose logs home-monitor | grep -F '[mqtt] is ignored'
+   docker compose logs home-monitor | grep -e 'mqtt connection error' -e 'Error:'
+   ```
+
+   `ps` must list only `home-monitor` and `ntfy`, both healthy after a minute.
+   The second command must print one warning and the third nothing. The
+   dashboard must show your history, then new readings within two minutes.
+   About a minute after the start, the log must show no Garmin login error. If
+   a check fails, follow the rollback below.
+
+Only when you are satisfied, for example after a few days, remove the old
+volumes. You cannot roll back after this.
 
 ```sh
-git rev-parse HEAD   # note it for a rollback
-git pull
-docker compose pull
+docker volume rm home-monitor_mosquitto-data home-monitor_store-data home-monitor_alerter-data home-monitor_garmin-tokens home-monitor_garmin-archive
 ```
 
-If `docker compose pull` fails, stop: the old containers still run. See
-[Images](#images). Otherwise continue:
+Then remove the old images with `docker image rm eclipse-mosquitto:2` and
+step 9 of [Switching from six containers](#switching-from-six-containers), and
+delete the settings that the log reports as ignored from
+`config.toml`.
+
+#### Rolling back to named volumes
+
+The old version does not show readings taken since the switch: they stay in
+`data/`. Do not run `docker compose pull` while rolled back.
+
+1. Stop the new version:
+
+   ```sh
+   docker compose down --remove-orphans
+   ```
+
+2. Copy the newest Garmin token back, so that you need no new login. Skip this
+   without a `garmin-tokens` volume, or if `data/garmin-tokens` does not exist:
+   then the volume still has the newest token. Copy only this file:
+
+   ```sh
+   cp -p data/garmin-tokens/garmin_tokens.json /var/lib/docker/volumes/home-monitor_garmin-tokens/_data/
+   ```
+
+3. Return to the commit you noted:
+
+   ```sh
+   git checkout <commit>
+   ```
+
+4. Start the old version:
+
+   ```sh
+   docker compose up -d
+   ```
+
+5. Check that `docker compose ps` lists the old containers as running and that
+   the dashboard shows the earlier history.
+
+If Garmin still reports an expired login after the first pull, log in once.
+Never repeat a login after a failure: repeated logins can lock the account for
+48 hours. If Garmin answers 403, 427 or 429, wait before trying again.
 
 ```sh
-docker compose down --remove-orphans
-V=/var/lib/docker/volumes/home-monitor
-mkdir -p data
-cp -a "${V}_mosquitto-data/_data" data/mosquitto
-cp -a "${V}_store-data/_data" data/store
-cp -a "${V}_alerter-data/_data" data/alerter
-cp -a "${V}_garmin-tokens/_data" data/garmin-tokens
-cp -a "${V}_garmin-archive/_data" data/garmin-archive
-chmod 0700 data/garmin-tokens
-docker compose up -d
+docker compose stop health-collector
+docker compose run --rm health-collector login
+docker compose up -d --force-recreate health-collector
 ```
 
-Check that the dashboard shows the history, and that about a minute after the
-start `docker compose logs home-monitor` shows no Garmin login error. Then
-remove the old volumes with
-`docker volume rm home-monitor_mosquitto-data home-monitor_store-data home-monitor_alerter-data home-monitor_garmin-tokens home-monitor_garmin-archive`.
-If you came from six containers, also remove their images (step 7 of
-[Switching from six containers](#switching-from-six-containers)).
+To return to the new version, stay on the old commit, rename `data` with
+`mv data data.kept-$(date +%Y%m%d-%H%M%S)`, keep that folder, and follow the
+steps above again. The readings of the two periods are not merged.
 
 ### Adding the weather collector to an existing install
 
@@ -260,13 +410,178 @@ the status for more than a minute, around the give-up
 
 To roll back to an image without ranges, remove the range keys first.
 
+## Switching from Mosquitto
+
+Use this for an install that runs `home-monitor`, `mosquitto` and `ntfy`. The
+new version has no broker. `config.toml` needs no edit, and `data/` stays in
+place.
+
+Follow these steps instead of the one-line command in [Update](#update). That
+command also removes Mosquitto and keeps your history, but it does not check
+the broker first: a reading still queued there stays in `data/mosquitto`, where
+the new version does not read it.
+
+Keep this page open on GitHub: the steps are not in your old checkout. If you
+already ran `git pull`, first run `git checkout <previous commit>`;
+`git reflog` shows that commit. If `mosquitto/mosquitto.conf` is then a
+folder, remove it with `rmdir mosquitto/mosquitto.conf` and run the checkout
+again.
+
+Run the steps as root in the `home-monitor` folder. Until step 4, do not run
+`docker compose up` except as written here: it would start the new version too
+early. To give up before step 4, run these two commands, which leave the old
+version running:
+
+```sh
+docker tag home-monitor:with-mosquitto ghcr.io/jdrouet/home-monitor:latest
+docker compose start
+```
+
+1. Note the commit, keep a tag on the running image, then fetch the new image
+   and check that it matches `main`:
+
+   ```sh
+   git rev-parse HEAD
+   docker tag "$(docker inspect --format '{{.Image}}' "$(docker compose ps -a -q home-monitor)")" home-monitor:with-mosquitto
+   docker compose pull home-monitor
+   git fetch origin
+   docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ghcr.io/jdrouet/home-monitor:latest
+   git rev-parse origin/main
+   ```
+
+   Write down the first line printed. The last two commands must print the same
+   commit. If they differ, or a command fails, give up with the two commands
+   above and try again later. If `docker tag` itself failed, there is no tag
+   to restore and nothing has changed.
+2. Check that the program reaches the broker:
+
+   ```sh
+   docker compose ps
+   docker compose logs --since 10m home-monitor | grep 'mqtt connection error'
+   ```
+
+   `home-monitor` and `mosquitto` must be running: if one is not, run
+   `docker compose start`. The second command must print nothing: if it prints
+   lines, run `docker compose up -d --no-recreate mosquitto`. In both cases,
+   wait 10 minutes and check again. Readings not yet sent to the broker are lost when the program stops.
+3. Stop the program and the broker, then check that the broker holds no unsaved
+   reading:
+
+   ```sh
+   docker compose stop -t 1 home-monitor
+   docker compose stop mosquitto
+   grep -ac 'measurements/[a-z]' data/mosquitto/mosquitto.db
+   ```
+
+   `grep` must print `0`. If it prints another number, let the old version save
+   the readings and run the three commands above again:
+
+   ```sh
+   docker compose start mosquitto
+   sleep 15
+   docker compose start home-monitor
+   sleep 20
+   ```
+
+   Keep the 20 s wait: it ends before the first Garmin pull. If the count is
+   still not `0` after three tries, or `grep` cannot find the file, give up.
+4. Remove the old containers, then get the new files and start:
+
+   ```sh
+   docker compose down --remove-orphans
+   git checkout main && git pull && docker compose up -d
+   ```
+
+   If the second line fails before the start, fix the reported error and run
+   that line again, or follow [Rolling back](#rolling-back-to-mosquitto).
+5. Check the result:
+
+   ```sh
+   docker compose ps
+   docker compose logs home-monitor | grep -F '[mqtt] is ignored'
+   docker compose logs home-monitor | grep -e 'mqtt connection error' -e 'Error:'
+   ```
+
+   `ps` must list only `home-monitor` and `ntfy`, both healthy after a minute.
+   The second command must print one warning and the third nothing. The
+   dashboard must show your history, then new readings within two minutes. If
+   a check fails, follow [Rolling back](#rolling-back-to-mosquitto).
+
+If a Garmin day is missing afterwards, fetch it again. Deleting
+`garmin_gap.json` as below re-fetches the last 30 days; deleting
+`garmin_backfill.json` instead re-fetches the past year. Stored days are not
+duplicated.
+
+```sh
+docker compose stop home-monitor
+rm data/garmin-tokens/garmin_gap.json
+docker compose start home-monitor
+```
+
+### After you confirm the new version
+
+Until you do this, keep `[mqtt]` in `config.toml`, `data/mosquitto` and the
+`home-monitor:with-mosquitto` tag: a rollback needs them. When you are
+satisfied, for example after a few days:
+
+1. Remove the broker's data, which the new version does not read:
+
+   ```sh
+   rm -r data/mosquitto
+   ```
+
+2. Remove the old images:
+
+   ```sh
+   docker image rm eclipse-mosquitto:2 home-monitor:with-mosquitto
+   ```
+
+3. Delete the `[mqtt]` section from `config.toml`.
+
+### Rolling back to Mosquitto
+
+Readings saved by the new version stay in `data/`, and the old version shows
+them. Do not run `docker compose pull` while rolled back, except in step 1 of
+the switch when you return.
+
+1. Stop the new version:
+
+   ```sh
+   docker compose down --remove-orphans
+   ```
+
+2. Return to the commit noted in step 1 of the switch:
+
+   ```sh
+   git checkout <commit>
+   ```
+
+3. Point the image name back at the old image and start:
+
+   ```sh
+   docker tag home-monitor:with-mosquitto ghcr.io/jdrouet/home-monitor:latest
+   docker compose up -d
+   ```
+
+4. Check that `docker compose ps` lists `home-monitor`, `mosquitto` and `ntfy`
+   and that the dashboard shows your history.
+
+To return to the new version, stay on the old commit and follow steps 1 to 5
+of [Switching from Mosquitto](#switching-from-mosquitto) again.
+
 ## Switching from six containers
 
 Earlier installs ran one container per part. `config.toml` needs no edit, and
 the data folders under `data/` stay in place. If your install still keeps its
 state in named volumes, follow
 [Moving an existing install](#moving-an-existing-install-from-named-volumes-to-data)
-instead.
+instead. Run the steps as root in the `home-monitor` folder.
+
+Keep this page open on GitHub: the steps are not in your old checkout. If you
+already ran `git pull`, first run `git checkout <previous commit>`;
+`git reflog` shows that commit. If `mosquitto/mosquitto.conf` is then a
+folder, remove it with `rmdir mosquitto/mosquitto.conf` and run the checkout
+again.
 
 1. Note the figures you want to compare, and the current commit for a rollback:
 
@@ -276,36 +591,124 @@ instead.
    git rev-parse HEAD
    ```
 
-2. Run `git pull`.
-3. Run `docker compose pull`. If it fails, stop here: the old containers still
-   run. See [Images](#images).
-4. Run `docker compose down --remove-orphans`.
-5. Run `docker compose up -d`.
-6. Run `docker compose ps`. It shows only `home-monitor`, `mosquitto` and
-   `ntfy`.
-7. Remove the six old images:
+2. Fetch the new image and check that it matches `main`:
+
+   ```sh
+   docker pull ghcr.io/jdrouet/home-monitor:latest
+   git fetch origin
+   docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ghcr.io/jdrouet/home-monitor:latest
+   git rev-parse origin/main
+   ```
+
+   The last two commands must print the same commit. If they differ, or a
+   command fails, stop: the old containers still run unchanged. Try again
+   later. See [Images](#images).
+3. Check that the collectors reach the broker. Name only the collectors that
+   `docker compose config --services` lists:
+
+   ```sh
+   docker compose logs --since 10m ble-collector weather-collector health-collector | grep 'mqtt connection error'
+   ```
+
+   It must print nothing. If it prints lines, run
+   `docker compose up -d --no-recreate mosquitto`, wait 10 minutes and check
+   again. Readings that a collector has not sent yet are lost when it stops.
+4. Stop the collectors, again only those you have, then everything else:
+
+   ```sh
+   docker compose stop ble-collector weather-collector health-collector
+   sleep 10
+   docker compose stop
+   ```
+
+5. Check that the broker holds no unsaved reading:
+
+   ```sh
+   grep -ac 'measurements/[a-z]' data/mosquitto/mosquitto.db
+   ```
+
+   It must print `0`. If it prints another number, run these commands, then
+   this check again:
+
+   ```sh
+   docker compose start mosquitto ntfy store alerter
+   sleep 15
+   docker compose stop
+   ```
+
+   If it is still not `0` after three tries, or `grep` cannot find the file, do
+   not continue: `docker compose start` brings the old version back.
+6. Remove the old containers, then get the new files and start:
+
+   ```sh
+   docker compose down --remove-orphans
+   git checkout main && git pull && docker compose up -d
+   ```
+
+   If the second line fails before the start, fix the reported error and run
+   that line again, or follow [Rolling back](#rolling-back-to-six-containers).
+7. Check the result:
+
+   ```sh
+   docker compose ps
+   docker compose logs home-monitor | grep -F '[mqtt] is ignored'
+   docker compose logs home-monitor | grep -e 'mqtt connection error' -e 'Error:'
+   ```
+
+   `ps` must list only `home-monitor` and `ntfy`, both healthy after a minute.
+   The second command must print one warning and the third nothing. The
+   dashboard must show your history, then new readings within two minutes. If
+   a check fails, follow the rollback below.
+
+Only when you are satisfied, for example after a few days, clean up. You
+cannot roll back after this.
+
+8. Remove the broker's data and image:
+
+   ```sh
+   rm -r data/mosquitto
+   docker image rm eclipse-mosquitto:2
+   ```
+
+9. Remove the six old images:
 
    ```sh
    docker image rm ghcr.io/jdrouet/home-monitor-ble-collector ghcr.io/jdrouet/home-monitor-store ghcr.io/jdrouet/home-monitor-dashboard ghcr.io/jdrouet/home-monitor-alerter ghcr.io/jdrouet/home-monitor-weather-collector ghcr.io/jdrouet/home-monitor-health-collector
    ```
 
-8. Optional: `docker image prune` removes every untagged image on the host,
-   including images of other projects.
+10. The program ignores `[mqtt]` and the address settings of the old parts, and
+    logs one warning naming each. `[dashboard] http_listen` still applies.
+    Delete the ignored lines from `config.toml`.
+11. Optional: `docker image prune` removes every untagged image on the host,
+    including images of other projects.
 
-The program no longer uses the address settings of the old parts and logs one
-warning naming each one it finds. `[dashboard] http_listen` still applies.
-Delete the ignored lines once you no longer intend to roll back.
+### Rolling back to six containers
 
-To roll back, run these commands with the commit noted in step 1. The old
-version needs the old address settings in `config.toml`.
+The old version needs `[mqtt]` and the old address settings in `config.toml`.
+Do not run `docker compose pull` while rolled back.
 
-```sh
-git checkout <commit>
-docker compose down --remove-orphans
-docker compose up -d
-```
+1. Stop the new version:
 
-To return to the new version, run `git checkout main`, then follow the switch
+   ```sh
+   docker compose down --remove-orphans
+   ```
+
+2. Return to the commit noted in step 1 of the switch:
+
+   ```sh
+   git checkout <commit>
+   ```
+
+3. Start the old version:
+
+   ```sh
+   docker compose up -d
+   ```
+
+4. Check that `docker compose ps` lists the old containers as running and that
+   the dashboard shows your history.
+
+To return to the new version, stay on the old commit and follow the switch
 steps again.
 
 ## Build locally
@@ -315,5 +718,5 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 Outside Docker, the `home-monitor` binary reads the file named by
-`HOME_MONITOR_CONFIG` (default `config.toml`). It needs D-Bus, an MQTT broker
-and writable data folders.
+`HOME_MONITOR_CONFIG` (default `config.toml`). It needs D-Bus and writable data
+folders.

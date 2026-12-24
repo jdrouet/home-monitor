@@ -4,7 +4,7 @@ use domain::{Measurement, SeriesQuery, Timestamp};
 pub trait MeasurementStore {
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Returns only once the batch is durable; the caller acks after `Ok`.
+    /// Returns only once the batch is durable.
     fn append(&self, batch: Vec<Measurement>) -> Result<(), Self::Error>;
 
     fn latest(&self) -> Vec<Measurement>;

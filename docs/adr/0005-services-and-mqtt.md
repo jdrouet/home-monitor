@@ -1,6 +1,7 @@
 # ADR-0005: Six services in one workspace, connected by MQTT
 
-Status: accepted (one binary per service superseded by ADR-0028)
+Status: accepted (one binary per service superseded by ADR-0028; MQTT transport
+superseded by ADR-0029)
 
 ## Decision
 One Cargo workspace with shared `domain` and `use-cases` crates and one

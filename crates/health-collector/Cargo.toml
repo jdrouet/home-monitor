@@ -10,7 +10,6 @@ chrono.workspace = true
 config.workspace = true
 domain.workspace = true
 garmin-connect.workspace = true
-mqtt.workspace = true
 paris-clock.workspace = true
 rpassword = "7"
 state-file.workspace = true

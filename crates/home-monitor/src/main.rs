@@ -14,11 +14,13 @@ use parts::Parts;
 use storage::ParquetStore;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::LocalSet;
 use tracing::{info, warn};
 
 const USAGE: &str = "usage: home-monitor [health-collector login]";
+// Saved batches the alerter has not read yet.
+const ALERT_QUEUE: usize = 64;
 
 fn main() {
     tracing_subscriber::fmt::init();
@@ -65,23 +67,25 @@ async fn run(config: Config) -> anyhow::Result<()> {
         .map(|section| Arc::new(ImportView::new(section, watched)));
 
     let mut parts = Parts::default();
-    parts.add("store", store::run(config.mqtt.clone(), Arc::clone(&store)));
+    let (publisher, deliveries) = store::store_publisher();
+    let (saved, measurements) = mpsc::channel(ALERT_QUEUE);
+    parts.add("store", store::run(Arc::clone(&store), deliveries, saved));
     parts.add(
         "alerter",
-        alerter::run(config.clone(), imports.clone(), report),
+        alerter::run(config.clone(), imports.clone(), measurements, report),
     );
-    parts.add("ble-collector", ble_collector::run(config.clone()));
+    parts.add("ble-collector", ble_collector::run(publisher.clone()));
     match &config.weather_collector {
         Some(weather) => parts.add(
             "weather-collector",
-            weather_collector::run(config.mqtt.clone(), weather.clone()),
+            weather_collector::run(weather.clone(), publisher.clone()),
         ),
         None => info!("skipping weather-collector: config has no [weather_collector] section"),
     }
     match &config.health_collector {
         Some(section) => parts.add(
             "health-collector",
-            health_collector::run(config.mqtt.clone(), section.clone(), jobs),
+            health_collector::run(section.clone(), publisher, jobs),
         ),
         None => info!("skipping health-collector: config has no [health_collector] section"),
     }

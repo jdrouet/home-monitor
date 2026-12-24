@@ -7,8 +7,6 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 bluez.workspace = true
-config.workspace = true
-mqtt.workspace = true
 use-cases.workspace = true
 
 [lints]

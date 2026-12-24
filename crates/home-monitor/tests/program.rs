@@ -81,7 +81,6 @@ fn local_config(folder: &Path) -> String {
     let data = folder.display();
     format!(
         "thermometers = []\n\
-         [mqtt]\nhost = \"127.0.0.1\"\nport = {closed}\n\
          [store]\ndata_dir = \"{data}/store\"\n\
          [dashboard]\nhttp_listen = \"127.0.0.1:0\"\n\
          [alerter]\nntfy_url = \"http://127.0.0.1:{closed}\"\nstate_file = \"{data}/alerts.json\"\n"
@@ -106,7 +105,7 @@ fn an_old_config_is_warned_about_and_a_taken_dashboard_port_is_named() {
     assert!(config.contains(&address));
     let outcome = finish(folder.path(), &mut program(folder.path(), &config));
     let output = outcome.output;
-    assert_eq!(output.matches("is ignored").count(), 6, "{output}");
+    assert_eq!(output.matches("is ignored").count(), 7, "{output}");
     assert!(
         output.contains(&format!("dashboard: cannot listen on {address}")),
         "{output}"

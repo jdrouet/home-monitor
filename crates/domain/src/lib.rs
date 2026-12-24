@@ -32,7 +32,6 @@ mod temperature_range;
 mod temperature_watch;
 mod thermometer;
 mod timestamp;
-pub mod topic;
 
 pub use alert_kind::AlertKind;
 pub use alert_state::AlertState;

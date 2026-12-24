@@ -47,6 +47,7 @@ mod raw_archive;
 mod read_error;
 mod read_part;
 mod report_session;
+mod save_batch;
 mod temperature_notification;
 #[cfg(test)]
 mod test_archive;
@@ -102,5 +103,6 @@ pub use raw_archive::RawArchive;
 pub use read_error::ReadError;
 pub use read_part::{READ_LIMIT, read_part, read_part_blocking};
 pub use report_session::report_session;
+pub use save_batch::save_batch;
 pub use weather_provider::WeatherProvider;
 pub use weather_report::WeatherReport;

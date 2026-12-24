@@ -1,6 +1,7 @@
 # ADR-0011: Narrow measurement schema, QoS 1 MQTT transport
 
-Status: accepted (daily timestamps amended by ADR-0022)
+Status: accepted (daily timestamps amended by ADR-0022; topic, QoS and
+sessions superseded by ADR-0029; schema and deduplication unchanged)
 
 ## Decision
 - Schema: `timestamp (UTC, µs) | source_kind | source_id | metric | value (f64)`.

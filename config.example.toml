@@ -1,7 +1,3 @@
-[mqtt]
-host = "mosquitto"
-port = 1883
-
 [store]
 data_dir = "/data"
 
