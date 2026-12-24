@@ -1,7 +1,7 @@
 # ADR-0019: Temperature alerts and durable alert state
 
 Status: accepted (alert state contents amended by ADR-0021 and ADR-0024; state
-file folder amended by ADR-0028)
+file folder amended by ADR-0028; offline startup amended for #56)
 
 ## Context
 Issue #5 needs a notification when a room stays too hot or too cold, without
@@ -33,8 +33,10 @@ memory for now.
   and notified at; temperature: direction, temperature and notified at) to
   `[alerter] state_file`, default `/data/alerts.json`, in the `data/alerter`
   folder. Format `{"version":1,...}`, written to a temp file, fsynced, renamed
-  and the directory fsynced. This replaces ADR-0017's in-memory state; sensors
-  with no persisted offline alert still count as seen at startup.
+  and the directory fsynced. This replaces ADR-0017's in-memory state; a sensor
+  with no persisted offline alert counts as last seen at its newest stored
+  reading, or at startup when it has none (ADR-0017). Stored readings do not
+  feed the temperature rule.
 - The last notified temperature is persisted so reminders keep their schedule
   after a restart even without new readings.
 - The state is saved after each accepted notification. A failed save is

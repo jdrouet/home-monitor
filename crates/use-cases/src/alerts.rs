@@ -115,11 +115,13 @@ pub struct Alerts {
 }
 
 impl Alerts {
-    /// Resumes the alerts the store holds. Sensors with none count as last
-    /// seen at `now`; an unreadable store starts every sensor that way.
+    /// Resumes the saved alerts; an unreadable alert state counts as none. A
+    /// sensor is last seen at its newest `stored` reading or saved alert, or at
+    /// `now` when it has neither.
     pub fn new<S: AlertStateStore>(
         thermometers: &[Thermometer],
         store: &S,
+        stored: &[Measurement],
         now: Timestamp,
     ) -> Self {
         let state = store.load().unwrap_or_else(|error| {
@@ -130,10 +132,12 @@ impl Alerts {
             .iter()
             .map(|thermometer| {
                 let source_id = SourceId::from(thermometer.mac);
-                let offline = state.offline.get(&source_id).map_or_else(
-                    || OfflineWatch::new(now),
-                    |alert| OfflineWatch::from(*alert),
-                );
+                let readings = stored
+                    .iter()
+                    .filter(|reading| reading.source_id == source_id)
+                    .map(|reading| reading.timestamp);
+                let offline =
+                    OfflineWatch::new(now, readings, state.offline.get(&source_id).copied());
                 let temperature = thermometer.temperature_range.map(|range| {
                     TemperatureWatch::new(range, state.temperature.get(&source_id).copied())
                 });
@@ -543,7 +547,7 @@ mod tests {
     }
 
     fn alerts(store: &FakeStore, now: i64) -> Alerts {
-        Alerts::new(&thermometers(), store, at(now))
+        Alerts::new(&thermometers(), store, &[], at(now))
     }
 
     fn measured(mac: MacAddress, secs: i64, metric: Metric, value: f64) -> Measurement {
@@ -561,11 +565,15 @@ mod tests {
     }
 
     // The bedroom must stay within 18 to 20 °C; the office has no range.
-    fn ranged_alerts(store: &FakeStore, now: i64) -> Alerts {
+    fn ranged_thermometers() -> Vec<Thermometer> {
         let mut thermometers = thermometers();
         thermometers[0].temperature_range =
             Some(TemperatureRange::new(18.0, 20.0).expect("valid range"));
-        Alerts::new(&thermometers, store, at(now))
+        thermometers
+    }
+
+    fn ranged_alerts(store: &FakeStore, now: i64) -> Alerts {
+        Alerts::new(&ranged_thermometers(), store, &[], at(now))
     }
 
     // Both sensors report at `secs`, so neither counts as silent.
@@ -662,7 +670,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restart_counts_every_sensor_as_seen_at_startup() {
+    async fn a_sensor_that_never_reported_is_offline_an_hour_after_the_start() {
         let store = FakeStore::new();
         let restarted = alerts(&store, 100 * HOUR);
         let notifier = FakeNotifier::new();
@@ -670,6 +678,127 @@ mod tests {
         assert!(notifier.sent.borrow().is_empty());
         check(&restarted, &notifier, &store, 101 * HOUR).await;
         assert_eq!(notifier.sent.borrow().len(), 2);
+    }
+
+    fn restarted_with(store: &FakeStore, stored: &[Measurement], now: i64) -> Alerts {
+        Alerts::new(&thermometers(), store, stored, at(now))
+    }
+
+    #[tokio::test]
+    async fn a_restart_does_not_reset_the_hour_of_a_silent_sensor() {
+        let store = FakeStore::new();
+        let stored = [
+            measured(MAC_BEDROOM, -2 * HOUR, Metric::Temperature, 21.0),
+            measured(MAC_BEDROOM, -30 * MINUTE, Metric::Humidity, 50.0),
+        ];
+        let restarted = restarted_with(&store, &stored, 0);
+        let notifier = FakeNotifier::new();
+        restarted.observe(&[reading(MAC_OFFICE, 30 * MINUTE)]);
+        check(&restarted, &notifier, &store, 30 * MINUTE - 1).await;
+        assert!(notifier.sent.borrow().is_empty());
+        check(&restarted, &notifier, &store, 30 * MINUTE).await;
+        assert_eq!(notifier.titles(), ["bedroom thermometer offline"]);
+        assert_eq!(notifier.messages(), ["No reading for 1 h."]);
+    }
+
+    #[tokio::test]
+    async fn a_sensor_silent_before_the_start_alerts_ten_minutes_after_it() {
+        let store = FakeStore::new();
+        let stored = [reading(MAC_BEDROOM, -3 * HOUR)];
+        let restarted = restarted_with(&store, &stored, 0);
+        let notifier = FakeNotifier::new();
+        for minute in 1..10 {
+            check(&restarted, &notifier, &store, minute * MINUTE).await;
+            assert!(notifier.sent.borrow().is_empty(), "minute {minute}");
+            assert!(restarted.state(at(minute * MINUTE)).offline.is_empty());
+        }
+        check(&restarted, &notifier, &store, 10 * MINUTE).await;
+        assert_eq!(notifier.titles(), ["bedroom thermometer offline"]);
+        assert_eq!(notifier.messages(), ["No reading for 3 h."]);
+        let offline = restarted.state(at(10 * MINUTE)).offline;
+        assert_eq!(
+            offline.get(&MAC_BEDROOM.into()).map(|alert| alert.since),
+            Some(at(10 * MINUTE))
+        );
+    }
+
+    #[tokio::test]
+    async fn sensors_back_within_ten_minutes_of_a_start_send_nothing() {
+        let store = FakeStore::new();
+        let stored = [
+            reading(MAC_BEDROOM, -5 * HOUR),
+            reading(MAC_OFFICE, -5 * HOUR),
+        ];
+        let restarted = restarted_with(&store, &stored, 0);
+        let notifier = FakeNotifier::new();
+        for minute in 1..10 {
+            check(&restarted, &notifier, &store, minute * MINUTE).await;
+        }
+        live(&restarted, 9 * MINUTE + 30, 21.0);
+        check(&restarted, &notifier, &store, 10 * MINUTE).await;
+        check(&restarted, &notifier, &store, 11 * MINUTE).await;
+        assert_eq!(notifier.titles(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_reminder_due_right_after_a_start_keeps_its_rhythm() {
+        let store = persisted_bedroom_alert();
+        let stored = [reading(MAC_BEDROOM, 0)];
+        let restarted = restarted_with(&store, &stored, 13 * HOUR - 5 * MINUTE);
+        let notifier = FakeNotifier::new();
+        restarted.observe(&[reading(MAC_OFFICE, 100 * HOUR)]);
+        check(&restarted, &notifier, &store, 13 * HOUR - 4 * MINUTE).await;
+        check(&restarted, &notifier, &store, 13 * HOUR - 1).await;
+        assert!(notifier.sent.borrow().is_empty());
+        check(&restarted, &notifier, &store, 13 * HOUR).await;
+        assert_eq!(notifier.titles(), ["bedroom thermometer still offline"]);
+        check(&restarted, &notifier, &store, 25 * HOUR - 1).await;
+        assert_eq!(notifier.sent.borrow().len(), 1);
+        check(&restarted, &notifier, &store, 25 * HOUR).await;
+        assert_eq!(
+            notifier.titles(),
+            [
+                "bedroom thermometer still offline",
+                "bedroom thermometer still offline"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_back_missed_before_a_restart_is_sent() {
+        let store = persisted_bedroom_alert();
+        let stored = [reading(MAC_BEDROOM, 2 * HOUR)];
+        let restarted = restarted_with(&store, &stored, 2 * HOUR + 5 * MINUTE);
+        let notifier = FakeNotifier::new();
+        check(&restarted, &notifier, &store, 2 * HOUR + 6 * MINUTE).await;
+        assert_eq!(notifier.titles(), ["bedroom thermometer is back"]);
+        assert!(
+            restarted
+                .state(at(2 * HOUR + 6 * MINUTE))
+                .offline
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn stored_readings_do_not_feed_the_temperature_or_login_rule() {
+        let store = FakeStore::new();
+        let stored = [
+            measured(MAC_BEDROOM, -20 * MINUTE, Metric::Temperature, 25.0),
+            session(-10 * MINUTE, 0.0),
+        ];
+        let restarted = Alerts::new(&ranged_thermometers(), &store, &stored, at(0));
+        let notifier = FakeNotifier::new();
+        live(&restarted, MINUTE, 25.0);
+        check(&restarted, &notifier, &store, MINUTE).await;
+        assert_eq!(notifier.titles(), Vec::<String>::new());
+        assert_eq!(restarted.state(at(MINUTE)).garmin_login, None);
+        live(&restarted, 16 * MINUTE - 1, 25.0);
+        check(&restarted, &notifier, &store, 16 * MINUTE - 1).await;
+        assert_eq!(notifier.titles(), Vec::<String>::new());
+        live(&restarted, 16 * MINUTE, 25.0);
+        check(&restarted, &notifier, &store, 16 * MINUTE).await;
+        assert_eq!(notifier.titles(), ["bedroom too hot"]);
     }
 
     #[tokio::test]

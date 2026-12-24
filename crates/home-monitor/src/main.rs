@@ -72,7 +72,13 @@ async fn run(config: Config) -> anyhow::Result<()> {
     parts.add("store", store::run(Arc::clone(&store), deliveries, saved));
     parts.add(
         "alerter",
-        alerter::run(config.clone(), imports.clone(), measurements, report),
+        alerter::run(
+            config.clone(),
+            imports.clone(),
+            Arc::clone(&store),
+            measurements,
+            report,
+        ),
     );
     parts.add("ble-collector", ble_collector::run(publisher.clone()));
     match &config.weather_collector {

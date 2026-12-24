@@ -1,7 +1,7 @@
 # ADR-0028: One program and one image
 
 Status: accepted (internal HTTP replaced by in-process reads for #53;
-Mosquitto removed by ADR-0029)
+Mosquitto removed by ADR-0029; offline alerts after a restart amended for #56)
 
 ## Context
 Issue #52 asks for less memory and disk on the Pi, one image to pull and one
@@ -20,6 +20,10 @@ service. Existing `config.toml` files must keep working unedited.
   panic or no answer, the page shows its "unavailable" state and the alerter
   skips that poll. The alerts count as unavailable until the alerter has loaded
   its state.
+- The alerter also reads the newest stored readings once, when it starts and
+  before its first check (#56). This read has no 5 s limit and no failure
+  path: it copies values the store already holds in memory. A store that
+  cannot be opened has already ended the program, and the log names the store.
 - The parts run on one `LocalSet`, because the alerter's state is not `Send`.
 - Only the dashboard listens, on its `http_listen`.
 - The old internal `http_listen` and URL settings are accepted, ignored and
@@ -41,8 +45,11 @@ service. Existing `config.toml` files must keep working unedited.
 ## Consequences
 - The parts share their fate. A missing Bluetooth adapter or `NTFY_TOPIC` also
   takes the dashboard down.
-- Every restart resets the alerter's offline timers, so restarts more than once
-  an hour silence new offline alerts.
+- A restart does not reset the hour after which a silent sensor is reported,
+  but no new offline alert is sent in the first 10 minutes after a start
+  (ADR-0017). A program that restarts again within 10 minutes each time sends
+  none. A sensor with no usable stored reading and no saved alert counts from
+  the start.
 - Restart loops slower than 60 s pull from Garmin once per restart. An exit
   between Garmin's refresh answer and the token save can lose a rotated token.
 - A store flush stalls the shared thread, including the dashboard and

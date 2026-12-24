@@ -71,14 +71,17 @@ so the services come back after a reboot. After a cold reboot, check
 
 If one part fails, the whole program exits, the log names the part
 (`Error: <part>: ...`), and Docker restarts the container. A missing Bluetooth
-adapter or `NTFY_TOPIC` therefore keeps the dashboard down too. While the
-program restarts more than once an hour, it sends no new offline alert.
+adapter or `NTFY_TOPIC` therefore keeps the dashboard down too. After a start,
+the program waits 10 minutes before it sends a new offline alert, so that the
+sensors can report first. If it restarts again within 10 minutes each time, it
+sends none.
 
 ## Alerts
 
 `alerter` sends a notification through ntfy when a sensor has not reported for
 an hour, a reminder every 12 hours while it stays offline, and a message when it
-reports again. Install the ntfy app on your phone, set the server to
+reports again. A restart does not reset the hour, except for a sensor with no
+stored reading yet. Install the ntfy app on your phone, set the server to
 `http://<pi>:8081` and subscribe to your `NTFY_TOPIC`. ntfy is reachable on the
 local network only; do not expose port 8081 to the internet. See
 [ADR-0017](docs/adr/0017-offline-alerts.md).
