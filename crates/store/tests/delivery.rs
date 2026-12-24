@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::convert::Infallible;
 use std::fs;
 use std::future::Future;
@@ -8,14 +9,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use domain::{AlertState, GARMIN, Measurement, Metric, SeriesQuery, SourceKind, Timestamp};
+use domain::{
+    AlertState, GARMIN, MacAddress, Measurement, Metric, RoomName, SeriesQuery, SourceKind,
+    Thermometer, Timestamp,
+};
 use storage::ParquetStore;
 use store::{StorePublisher, StoreStopped, store_publisher};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use use_cases::{AlertStateStore, Alerts, MeasurementStore, Publisher};
+use use_cases::{AlertStateStore, Alerts, MeasurementStore, Notification, Notifier, Publisher};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -73,6 +77,72 @@ impl AlertStateStore for NoState {
     }
 }
 
+#[derive(Default)]
+struct Sent(RefCell<Vec<Notification>>);
+
+impl Notifier for Sent {
+    type Error = io::Error;
+
+    fn notify(
+        &self,
+        notification: &Notification,
+    ) -> impl Future<Output = Result<(), io::Error>> + Send {
+        self.0.borrow_mut().push(notification.clone());
+        std::future::ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn a_sensor_silent_for_days_alerts_after_a_restart() {
+    const MICROS_PER_MINUTE: i64 = 60 * 1_000_000;
+    let start = 5 * 24 * 60 * MICROS_PER_MINUTE;
+    let mac = MacAddress::new([0xA4, 0xC1, 0x38, 0, 0, 1]);
+    let dir = TempDir::new().expect("tempdir");
+    let store = open(&dir);
+    let last = Measurement {
+        source_kind: SourceKind::Ble,
+        source_id: mac.into(),
+        ..reading(1, 21.5)
+    };
+    store.append(vec![last]).expect("append");
+    store
+        .flush_due(Timestamp::from_micros(start))
+        .await
+        .expect("flush");
+    assert_eq!(log(dir.path()), "");
+    drop(store);
+
+    let thermometer = Thermometer {
+        mac,
+        room: RoomName::try_from(String::from("bedroom")).expect("valid room"),
+        temperature_range: None,
+    };
+    let alerts = Alerts::new(
+        &[thermometer],
+        &NoState,
+        &open(&dir).latest(),
+        Timestamp::from_micros(start),
+    );
+    let sent = Sent::default();
+    let at = |minute| Timestamp::from_micros(start + minute * MICROS_PER_MINUTE);
+    alerts.notify_due(&sent, &NoState, || at(9)).await;
+    assert_eq!(*sent.0.borrow(), []);
+    alerts.notify_due(&sent, &NoState, || at(10)).await;
+    let sent: Vec<(String, String)> = sent
+        .0
+        .borrow()
+        .iter()
+        .map(|n| (n.title.clone(), n.message.clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        [(
+            String::from("bedroom thermometer offline"),
+            String::from("No reading for 120 h.")
+        )]
+    );
+}
+
 #[tokio::test]
 async fn the_store_reopens_after_an_invalid_value() {
     let dir = TempDir::new().expect("tempdir");
@@ -108,7 +178,7 @@ async fn a_published_reading_is_on_disk_and_seen_by_the_alerter() {
     assert!(on_disk.contains(r#""metric":"temperature""#), "{on_disk}");
     assert!(on_disk.contains(r#""metric":"session_valid""#), "{on_disk}");
 
-    let watching = Alerts::new(&[], &NoState, Timestamp::now());
+    let watching = Alerts::new(&[], &NoState, &[], Timestamp::now());
     let batch = timeout(LIMIT, received.recv()).await.expect("offered");
     watching.observe(&batch.expect("a batch"));
     let login = watching.state(Timestamp::now()).garmin_login;

@@ -12,7 +12,9 @@ use state_file::StateFile;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval, interval_at};
 use tracing::warn;
-use use_cases::{AlertStateStore, Alerts, ImportReader, Notifier, read_part_blocking};
+use use_cases::{
+    AlertStateStore, Alerts, ImportReader, MeasurementStore, Notifier, read_part_blocking,
+};
 
 const TOPIC_ENV: &str = "NTFY_TOPIC";
 const CHECK_PERIOD: Duration = Duration::from_secs(60);
@@ -29,15 +31,21 @@ fn topic_from_env(value: Result<String, VarError>) -> anyhow::Result<NtfyTopic> 
     Ok(value.parse()?)
 }
 
-pub async fn run<I: ImportReader>(
+pub async fn run<I: ImportReader, M: MeasurementStore>(
     config: Config,
     imports: Option<Arc<I>>,
+    readings: Arc<M>,
     measurements: mpsc::Receiver<Vec<Measurement>>,
     report: watch::Sender<Option<AlertState>>,
 ) -> anyhow::Result<Infallible> {
     let notifier = notifier(&config)?;
     let store = StateFile::new(config.alerter.state_path());
-    let alerts = Alerts::new(&config.thermometers, &store, Timestamp::now());
+    let alerts = Alerts::new(
+        &config.thermometers,
+        &store,
+        &readings.latest(),
+        Timestamp::now(),
+    );
     report.send_replace(Some(alerts.state(Timestamp::now())));
     tokio::select! {
         never = observe(&alerts, measurements) => match never {},
@@ -307,7 +315,7 @@ mod tests {
     }
 
     fn alerts() -> Alerts {
-        Alerts::new(&[], &FakeStore, Timestamp::now())
+        Alerts::new(&[], &FakeStore, &[], Timestamp::now())
     }
 
     fn session_expired() -> Vec<Measurement> {
