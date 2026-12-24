@@ -270,6 +270,17 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_alert_seen_later_than_the_store_keeps_its_time() {
+        let alert = OfflineAlert {
+            last_seen: at(0),
+            since: at(3600),
+            notified_at: at(3600),
+        };
+        let watch = OfflineWatch::new(at(3600), [at(-3600)], Some(alert));
+        assert_eq!(watch.active(), Some(alert));
+    }
+
+    #[test]
     fn a_stored_time_after_the_start_is_ignored() {
         let watch = OfflineWatch::new(at(0), [at(24 * 3600)], None);
         assert_eq!(watch.due(at(3599)), None);
