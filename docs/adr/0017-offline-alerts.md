@@ -1,7 +1,7 @@
 # ADR-0017: Offline alert decisions
 
 Status: accepted (alert state persistence superseded by ADR-0019; MQTT
-subscription replaced by an in-process queue, ADR-0029)
+subscription replaced by an in-process queue, ADR-0029; startup amended for #56)
 
 ## Context
 Issue #6 needs a notification when a sensor stops reporting. ADR-0004,
@@ -20,7 +20,14 @@ is out of scope for this issue.
   only moves forward, so redelivered or backlog batches cannot hide or end an
   outage.
 - Alert state is kept in memory only, replacing for now the JSON state file of
-  ADR-0011. At startup every configured sensor counts as seen at startup time.
+  ADR-0011. At startup a configured sensor counts as last seen at its newest
+  stored reading, or at the startup time when it has none (amended for #56).
+  Stored readings dated after the startup time are ignored, because they come
+  from a wrong clock. A saved alert's last seen is used when it is later than
+  the newest stored reading.
+- No new offline alert is sent in the first 10 minutes after a start, so that
+  sensors can report first. The wait is fixed. Reminders and "back"
+  notifications are not held, so the 12 h rhythm does not move (#56).
 - A check runs every 60 s. State changes only after ntfy accepts a
   notification; a failed send is retried at the next check.
 - Each notification is decided from current state just before it is sent, and a
@@ -36,8 +43,16 @@ is out of scope for this issue.
   in-memory cache. The image builder now compiles the `alerter` binary too.
 
 ## Consequences
-- A restart forgets active alerts: an outage that started before it gets no
-  "back" message, and a sensor already dead alerts 1 h after startup.
+- After a restart, a sensor that is already silent alerts 1 h after its last
+  reading, or 10 minutes after the start if that is later. Active alerts are
+  kept (ADR-0019). A sensor with no usable stored reading counts from the
+  start.
+- If a sensor reported again before a restart but its "back" notification was
+  not delivered, the notification is still sent while that reading is less
+  than 1 h old. After that the alert stays active until the sensor reports
+  again.
+- The 10 minutes are measured on the wall clock, so a forward clock correction
+  of more than 10 minutes just after a start can end the wait early.
 - A notification whose response is lost is sent again at the next check.
 - Notifications arrive up to 60 s after their threshold.
 - Compose needs a `.env` file before the stack starts.
