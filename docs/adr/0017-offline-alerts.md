@@ -45,14 +45,15 @@ is out of scope for this issue.
 ## Consequences
 - After a restart, a sensor that is already silent alerts 1 h after its last
   reading, or 10 minutes after the start if that is later. Active alerts are
-  kept (ADR-0019). A sensor with no usable stored reading counts from the
-  start.
+  kept (ADR-0019). A sensor with no usable stored reading and no saved alert
+  counts from the start.
 - If a sensor reported again before a restart but its "back" notification was
   not delivered, the notification is still sent while that reading is less
   than 1 h old. After that the alert stays active until the sensor reports
   again.
 - The 10 minutes are measured on the wall clock, so a forward clock correction
-  of more than 10 minutes just after a start can end the wait early.
+  of more than 10 minutes just after a start can end the wait early. A backward
+  correction lengthens the wait by the same amount.
 - A notification whose response is lost is sent again at the next check.
 - Notifications arrive up to 60 s after their threshold.
 - Compose needs a `.env` file before the stack starts.

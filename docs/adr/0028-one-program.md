@@ -48,7 +48,8 @@ service. Existing `config.toml` files must keep working unedited.
 - A restart does not reset the hour after which a silent sensor is reported,
   but no new offline alert is sent in the first 10 minutes after a start
   (ADR-0017). A program that restarts again within 10 minutes each time sends
-  none. A sensor with no usable stored reading counts from the start.
+  none. A sensor with no usable stored reading and no saved alert counts from
+  the start.
 - Restart loops slower than 60 s pull from Garmin once per restart. An exit
   between Garmin's refresh answer and the token save can lose a rotated token.
 - A store flush stalls the shared thread, including the dashboard and
